@@ -17,7 +17,7 @@ func runDoctorSuite(_ h: Harness) {
                 <string>ssh-agent</string>
                 <string>-d</string>
                 <string>-a</string>
-                <string>/Users/me/.ssh/sod-agent.sock</string>
+                <string>/Users/me/.ssh/sod-mldsa65-agent.sock</string>
             </array>
             <key>RunAtLoad</key><true/>
         </dict>
@@ -25,7 +25,7 @@ func runDoctorSuite(_ h: Harness) {
         """
     if let p = parsePlistProgram(plist) {
         h.eq(p.binary, "/usr/local/bin/sd", "plist binary is ProgramArguments[0]")
-        h.eq(p.socket ?? "<nil>", "/Users/me/.ssh/sod-agent.sock", "plist socket is the -a value")
+        h.eq(p.socket ?? "<nil>", "/Users/me/.ssh/sod-mldsa65-agent.sock", "plist socket is the -a value")
     } else {
         h.fail("parsePlistProgram returned nil for a valid plist")
     }
@@ -49,7 +49,7 @@ func runDoctorSuite(_ h: Harness) {
     h.ok(parsePlistProgram("<plist><dict></dict></plist>") == nil, "no ProgramArguments -> nil")
 
     // --- rcConfigured ---
-    let sock = "/Users/me/.ssh/sod-agent.sock"
+    let sock = "/Users/me/.ssh/sod-mldsa65-agent.sock"
     h.ok(
         rcConfigured(contents: "export SSH_AUTH_SOCK=\"\(sock)\"\n", socketPath: sock),
         "literal export of our socket -> configured")
@@ -64,11 +64,11 @@ func runDoctorSuite(_ h: Harness) {
         "points at a different agent -> not configured")
 
     // $HOME / ~ forms (built relative to the real home so the test is deterministic).
-    let homeSock = NSHomeDirectory() + "/.ssh/sod-agent.sock"
+    let homeSock = NSHomeDirectory() + "/.ssh/sod-mldsa65-agent.sock"
     h.ok(
-        rcConfigured(contents: "export SSH_AUTH_SOCK=\"$HOME/.ssh/sod-agent.sock\"\n", socketPath: homeSock),
+        rcConfigured(contents: "export SSH_AUTH_SOCK=\"$HOME/.ssh/sod-mldsa65-agent.sock\"\n", socketPath: homeSock),
         "$HOME form -> configured")
     h.ok(
-        rcConfigured(contents: "set -gx SSH_AUTH_SOCK ~/.ssh/sod-agent.sock\n", socketPath: homeSock),
+        rcConfigured(contents: "set -gx SSH_AUTH_SOCK ~/.ssh/sod-mldsa65-agent.sock\n", socketPath: homeSock),
         "~ form (fish) -> configured")
 }

@@ -24,13 +24,16 @@ public struct Doctor: ParsableCommand {
         commandName: "doctor",
         abstract: "Check that your sod setup is healthy.",
         discussion: """
-            Read-only diagnostics: verifies the Secure Enclave, the default key
-            ~/.ssh/id_sod, the login agent (installed + loaded), the live socket and the
+            Checks whether the ssh client on PATH supports ssh-mldsa-65, then verifies the Secure Enclave, the default key
+            ~/.ssh/id_sod_mldsa65, the login agent (installed + loaded), the live socket and the
             key loaded in it, and whether SSH_AUTH_SOCK is set in this shell and exported
             from your shell startup file. It changes nothing; it only prints what to fix.
             Exits non-zero if any check fails.
             """
     )
+
+    @Flag(name: .long, help: "Only check the local SSH client's ML-DSA-65 support. Works before setup.")
+    var ssh = false
 
     // Hidden: dev diagnostics for people running more than one sd build (e.g. a local build
     // alongside the installed one). Off for normal users so `sd doctor` output stays stable.
@@ -41,10 +44,17 @@ public struct Doctor: ParsableCommand {
 
     public func run() throws {
         var r = Report()
+        r.header("sd doctor — Secure-Enclave SSH health check")
+        print("  Both the SSH client and the server must allow \(SSHWire.keyType) for user authentication.")
+        checkSSHClient(&r)
+        if ssh {
+            if r.failCount > 0 { throw ExitCode.failure }
+            return
+        }
         let fm = FileManager.default
 
         // Shared state: resolve the key, the installed plist, and the agent socket once.
-        let keyPath = expandTilde("~/.ssh/id_sod")
+        let keyPath = expandTilde("~/.ssh/id_sod_mldsa65")
         let pubPath = keyPath + ".pub"
         let plistPath = LaunchAgentManager.plistPath()
         let plistInstalled = fm.fileExists(atPath: plistPath)
@@ -53,61 +63,59 @@ public struct Doctor: ParsableCommand {
             ? (try? String(contentsOfFile: plistPath, encoding: .utf8)).flatMap(parsePlistProgram) : nil
         // Probe the sod agent's own socket (the plist's -a, else the default) regardless
         // of whatever SSH_AUTH_SOCK happens to point at in this shell.
-        let sock = expandTilde(plistInfo?.socket ?? "~/.ssh/sod-agent.sock")
+        let sock = expandTilde(plistInfo?.socket ?? "~/.ssh/sod-mldsa65-agent.sock")
         let envSock = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"].flatMap { $0.isEmpty ? nil : $0 }
-
-        r.header("sd doctor — Secure-Enclave SSH health check")
 
         // 1. Secure Enclave / backend.
         if Backends.isMock {
             r.warn(
                 "Backend: development mock (SE_SSH_MOCK)",
-                "signs with a plain in-process P-256 key — NOT the Secure Enclave, no Touch ID",
+                "signs with a plain in-process ML-DSA-65 key — NOT the Secure Enclave, no Touch ID",
                 hint: "rebuild without SE_SSH_MOCK for real protection")
         } else if SecureEnclave.isAvailable {
-            r.pass("Secure Enclave available", "keys are device-bound; Touch ID gates every signature")
+            r.pass("Secure Enclave available", "creating a sod key requires ML-DSA-65 support in this Mac's enclave")
         } else {
             r.fail(
                 "Secure Enclave NOT available", "this Mac has no usable Secure Enclave",
-                hint: "needs Apple Silicon or an Intel Mac with a T2 chip")
+                hint: "use a Mac with a Secure Enclave supporting ML-DSA-65")
         }
 
-        // 2. Default key (~/.ssh/id_sod): exists, is a sod handle, has a .pub, sane perms,
+        // 2. Default key (~/.ssh/id_sod_mldsa65): exists, is a sod handle, has a .pub, sane perms,
         //    and its kind matches this build's backend.
         if !fm.fileExists(atPath: keyPath) {
-            r.fail("Default key  ~/.ssh/id_sod", "not found", hint: "create it:  sd ssh-keygen")
+            r.fail("Default key  ~/.ssh/id_sod_mldsa65", "not found", hint: "create it:  sd ssh-keygen")
         } else if let data = fm.contents(atPath: keyPath) {
-            if !HandleFile.isHandleFile(data) {
-                r.fail(
-                    "Default key  ~/.ssh/id_sod", "exists but is not a sod handle file",
-                    hint: "regenerate:  sd ssh-keygen")
-            } else {
+            if let decoded = HandleFile.decode(data) {
                 var issues: [String] = []
                 var hint: String?
-                if let dec = HandleFile.decode(data) {
-                    let active = Backends.active().kind
-                    if dec.kind != active {
-                        issues.append(
-                            "handle is a \(kindName(dec.kind)) key but this build's backend is "
-                                + "\(kindName(active)) — the agent will refuse it")
-                    }
+                if decoded.kind != Backends.active().kind {
+                    issues.append("handle belongs to the \(kindName(decoded.kind)) backend")
                 }
-                if !fm.fileExists(atPath: pubPath) {
-                    issues.append("missing ~/.ssh/id_sod.pub")
-                    hint = "regenerate the .pub:  sd ssh-keygen -y -f ~/.ssh/id_sod"
+                let pub = try? String(contentsOfFile: pubPath, encoding: .utf8)
+                if pub.flatMap(parsePubKeyTypeBlob)?.blob
+                    != SSHWire.publicKeyBlob(raw: decoded.publicKey).base64EncodedString()
+                {
+                    issues.append("missing or mismatched .pub")
+                    hint = "recover the public key with sd ssh-keygen -y -f ~/.ssh/id_sod_mldsa65"
                 }
                 if let mode = fileMode(keyPath), mode & 0o077 != 0 {
                     issues.append("permissions are \(String(mode, radix: 8)) (expected 600)")
-                    hint = hint ?? "tighten it:  chmod 600 ~/.ssh/id_sod"
+                    hint = hint ?? "tighten it:  chmod 600 ~/.ssh/id_sod_mldsa65"
                 }
                 if issues.isEmpty {
-                    r.pass("Default key  ~/.ssh/id_sod", "valid \(kindName(Backends.active().kind)) handle (+ .pub)")
+                    r.pass(
+                        "Default key  ~/.ssh/id_sod_mldsa65",
+                        "valid \(kindName(Backends.active().kind)) handle (+ .pub)")
                 } else {
-                    r.warn("Default key  ~/.ssh/id_sod", issues.joined(separator: "; "), hint: hint)
+                    r.warn("Default key  ~/.ssh/id_sod_mldsa65", issues.joined(separator: "; "), hint: hint)
                 }
+            } else {
+                r.fail(
+                    "Default key  ~/.ssh/id_sod_mldsa65", "expected a sod 0.3 ML-DSA-65 handle",
+                    hint: "choose a fresh key path; 0.2 keys cannot be converted")
             }
         } else {
-            r.fail("Default key  ~/.ssh/id_sod", "could not read the file")
+            r.fail("Default key  ~/.ssh/id_sod_mldsa65", "could not read the file")
         }
 
         // 3. Login agent (LaunchAgent) installed — and its plist still points at a real
@@ -153,14 +161,15 @@ public struct Doctor: ParsableCommand {
                     r.warn(
                         "Keys loaded in agent", "the agent has no identities",
                         hint: fm.fileExists(atPath: keyPath)
-                            ? "id_sod was dropped this session — restart the agent, or re-add:  sd ssh-add"
-                            : "the agent auto-serves id_sod once it exists — create it:  sd ssh-keygen")
+                            ? "id_sod_mldsa65 was dropped this session — restart the agent, or re-add:  sd ssh-add"
+                            : "the agent auto-serves id_sod_mldsa65 once it exists — create it:  sd ssh-keygen")
                 } else if idSodLoaded(pubPath: pubPath, ids: ids) {
-                    r.pass("Keys loaded in agent", "\(count(ids.count, "identity", "identities")) (incl. id_sod)")
+                    r.pass(
+                        "Keys loaded in agent", "\(count(ids.count, "identity", "identities")) (incl. id_sod_mldsa65)")
                 } else {
                     r.warn(
                         "Keys loaded in agent",
-                        "\(count(ids.count, "identity", "identities")), but id_sod is not among them",
+                        "\(count(ids.count, "identity", "identities")), but id_sod_mldsa65 is not among them",
                         hint: "load it:  sd ssh-add")
                 }
             } else {
@@ -238,12 +247,6 @@ public struct Doctor: ParsableCommand {
             r.pass("git installed", GitRunner.binary.path)
         } else {
             r.warn("git installed", "no git at \(GitRunner.binary.path)", hint: "xcode-select --install")
-        }
-        if let gh = firstOnPath("gh") {
-            r.pass("gh installed", gh)
-        } else {
-            r.warn(
-                "gh installed", "not found — optional; handy for registering your signing key", hint: "brew install gh")
         }
         if GitRunner.isInstalled() {
             if GitRunner.insideWorkTree() {
@@ -362,13 +365,57 @@ private func fileMode(_ path: String) -> mode_t? {
     return st.st_mode & 0o777
 }
 
-private func firstOnPath(_ name: String) -> String? {
+func firstOnPath(_ name: String, includeRelative: Bool = false) -> String? {
     guard let path = ProcessInfo.processInfo.environment["PATH"] else { return nil }
-    for dir in path.split(separator: ":") {
-        let p = String(dir) + "/" + name
-        if FileManager.default.isExecutableFile(atPath: p) { return p }
+    for dir in path.components(separatedBy: ":") where includeRelative || dir.hasPrefix("/") {
+        let p = (dir.isEmpty ? "." : dir) + "/" + name
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: p, isDirectory: &isDirectory), !isDirectory.boolValue,
+            FileManager.default.isExecutableFile(atPath: p)
+        {
+            return p
+        }
     }
     return nil
+}
+
+private func checkSSHClient(_ r: inout Report) {
+    let algorithm = SSHWire.keyType
+    let label = "Local SSH client (\(algorithm))"
+    let hint = "Put a compatible client such as PKIX-SSH 20.1 first on PATH, then run sd doctor --ssh."
+    guard let client = firstOnPath("ssh", includeRelative: true) else {
+        r.fail(label, "No ssh executable found on PATH.", hint: hint)
+        return
+    }
+    // A relative entry can shadow the system client. Identify it without executing repository-local code.
+    guard client.hasPrefix("/") else {
+        r.fail(
+            label, "PATH selects the relative path \(client).",
+            hint: "Use an absolute PATH entry for your SSH client, then run sd doctor --ssh.")
+        return
+    }
+    let query = Process()
+    query.executableURL = URL(fileURLWithPath: client)
+    query.arguments = ["-Q", "key"]
+    query.standardInput = FileHandle.nullDevice
+    query.standardError = FileHandle.nullDevice
+    let output = Pipe()
+    query.standardOutput = output
+    do { try query.run() } catch {
+        r.fail(label, "Could not run \(client): \(error.localizedDescription)", hint: hint)
+        return
+    }
+    let algorithms = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    query.waitUntilExit()
+    guard query.terminationStatus == 0 else {
+        r.fail(label, "\(client) -Q key failed (status \(query.terminationStatus)).", hint: hint)
+        return
+    }
+    if algorithms.split(whereSeparator: \.isNewline).contains(Substring(algorithm)) {
+        r.pass(label, "\(client) lists \(algorithm) in ssh -Q key.")
+    } else {
+        r.fail(label, "\(client) does not list \(algorithm) in ssh -Q key.", hint: hint)
+    }
 }
 
 /// Report the coherence of this repo's git SSH-signing config (read-only, repo-local).
@@ -397,7 +444,7 @@ private func checkSigningConfig(_ r: inout Report, pubPath: String) {
             if let line = allowedSignersLine(email: "signer", pubLine: pub),
                 !allowedSignersContains(contents: contents, line: line)
             {
-                issues.append("allowed_signers doesn't list id_sod")
+                issues.append("allowed_signers doesn't list id_sod_mldsa65")
             }
         } else {
             issues.append("gpg.ssh.allowedSignersFile unset")
@@ -439,7 +486,7 @@ private func agentIdentities(sock: String) -> [(blob: Data, comment: String)]? {
     return out
 }
 
-/// Whether the default key's public blob (`~/.ssh/id_sod.pub`) is among the loaded ids.
+/// Whether the default key's public blob (`~/.ssh/id_sod_mldsa65.pub`) is among the loaded ids.
 private func idSodLoaded(pubPath: String, ids: [(blob: Data, comment: String)]) -> Bool {
     guard let pub = try? String(contentsOfFile: pubPath, encoding: .utf8) else { return false }
     let fields = pub.split(separator: " ")

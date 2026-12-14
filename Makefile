@@ -5,7 +5,7 @@ VERSION := $(shell git describe --tags --always 2>/dev/null || echo 0.0.0)
 BIN := dist/sd
 
 .DEFAULT_GOAL := build
-.PHONY: version build universal test lint man pkg sign notarize staple install uninstall clean release
+.PHONY: version build universal test test-hardware lint man pkg sign notarize staple install uninstall clean release
 
 version: ## write Sources/sod/Version.swift from git
 	@bash scripts/gen-version.sh
@@ -18,7 +18,10 @@ universal: ## staged universal (arm64+x86_64) dist/sd
 
 test: ## XCTest-free unit tests + mock end-to-end self-test
 	SE_SSH_MOCK=1 swift run sod-tests
-	SE_SSH_MOCK=1 bash scripts/selftest.sh /tmp/sod-make-selftest
+	bash scripts/selftest.sh --mock
+
+test-hardware: ## attended Secure Enclave approval, cancellation and SSH login
+	bash scripts/selftest.sh --hardware
 
 lint: ## swift-format strict lint
 	swift format lint --strict --recursive Sources Tests

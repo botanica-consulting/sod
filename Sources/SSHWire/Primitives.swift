@@ -29,20 +29,6 @@ public enum SSHWire {
         string(Data(s.utf8))
     }
 
-    /// SSH `mpint` (RFC 4251 §5): minimal big-endian two's-complement, length-prefixed.
-    /// A leading `0x00` is prepended iff the top bit of the first byte is set, so a
-    /// positive value never reads as negative. Zero encodes as an empty string.
-    ///
-    /// Input is the raw big-endian magnitude (e.g. a 32-byte ECDSA `r` or `s`).
-    /// NOTE: we must strip leading zeros and conditionally prepend — *never* just
-    /// emit a fixed-width 32-byte field (that is a malformed mpint ~half the time).
-    public static func mpint(_ raw: Data) -> Data {
-        var bytes = [UInt8](raw)
-        while let first = bytes.first, first == 0x00 { bytes.removeFirst() }
-        if bytes.isEmpty { return string(Data()) }  // zero -> empty string
-        if bytes[0] & 0x80 != 0 { bytes.insert(0x00, at: 0) }  // would look negative -> pad
-        return string(Data(bytes))
-    }
 }
 
 /// Sequential reader over a byte buffer with bounds-checked SSH accessors.

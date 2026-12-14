@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0 (unreleased)
+
+- SSH identities use Secure Enclave ML-DSA-65 exclusively. Requires macOS 26 or later
+  and client/server support for `ssh-mldsa-65`, tested with PKIX-SSH 20.1.
+- New handle format, default key `~/.ssh/id_sod_mldsa65` and socket
+  `~/.ssh/sod-mldsa65-agent.sock`. Generate and authorize a new identity before
+  retiring a 0.2 key. Previous handles cannot be converted.
+- Git signing setup checks for compatible SSHSIG tooling. See the README for
+  forwarding limits and the attended Secure Enclave test suite.
+
 ## [Unreleased]
 
 ### Added

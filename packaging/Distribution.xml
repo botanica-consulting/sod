@@ -4,10 +4,10 @@
     <organization>consulting.botanica</organization>
     <options customize="never" require-scripts="false" rootVolumeOnly="true"/>
 
-    <!-- macOS 13 Ventura minimum -->
+    <!-- macOS 26 Tahoe minimum -->
     <volume-check>
         <allowed-os-versions>
-            <os-version min="13.0"/>
+            <os-version min="26.0"/>
         </allowed-os-versions>
     </volume-check>
 

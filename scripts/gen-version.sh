@@ -9,9 +9,12 @@ OUT="Sources/sod/Version.swift"
 if [ -n "${SOD_VERSION:-}" ]; then
   V="$SOD_VERSION"                                  # Homebrew / release override
 elif git rev-parse --git-dir >/dev/null 2>&1; then
-  V="$(git describe --tags --dirty 2>/dev/null || echo 0.1.0-dev)"
+  V="$(git describe --tags --dirty 2>/dev/null || true)"
+  case "$V" in
+    ""|v0.[012].*) V="0.3.0-dev+$(git rev-parse --short HEAD)" ;;
+  esac
 else
-  V="0.1.0-dev"                                     # source tarball, no .git
+  V="0.3.0-dev"                                     # source tarball, no .git
 fi
 V="${V#v}"                                          # strip leading v from tags (v0.1.0 -> 0.1.0)
 

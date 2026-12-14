@@ -10,7 +10,7 @@ class Sod < Formula
   license "MIT"
   head "https://github.com/botanica-consulting/sod.git", branch: "main"
 
-  depends_on macos: :ventura          # macOS 13+
+  depends_on macos: :tahoe          # macOS 26+
   # No `depends_on xcode`: a single-arch source build needs only the Command Line Tools.
   # (A universal `swift build --arch …` would require full Xcode/xcbuild; brew compiles
   # locally for THIS machine, so single-arch is correct. The distributed .pkg stays universal.)
@@ -19,6 +19,7 @@ class Sod < Formula
     # Sources/sod/Version.swift (defines Build.version) is generated + gitignored, so a
     # brew checkout lacks it. Generate it before building; gen-version.sh uses SOD_VERSION
     # when there's no .git (as in a release tarball checkout).
+    ENV.delete("SE_SSH_MOCK")
     ENV["SOD_VERSION"] = version.to_s
     system "bash", "scripts/gen-version.sh"
     # Build only the `sd` product (skips compiling the sod-tests target).

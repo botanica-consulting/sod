@@ -41,7 +41,7 @@ private func sshFingerprint(_ blob: Data) -> String { sshKeyFingerprint(blob) }
 private func resolveSocket(_ explicit: String?) -> String {
     if let e = explicit { return expandTilde(e) }
     if let s = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"], !s.isEmpty { return s }
-    return expandTilde("~/.ssh/sod-agent.sock")
+    return expandTilde("~/.ssh/sod-mldsa65-agent.sock")
 }
 
 private func listIdentities(_ sock: String, full: Bool) {
@@ -53,10 +53,11 @@ private func listIdentities(_ sock: String, full: Bool) {
     for _ in 0..<n {
         guard let blob = try? r.readString(), let c = try? r.readString() else { errExit("malformed identity") }
         let comment = String(decoding: c, as: UTF8.self)
+        guard SSHWire.isPublicKeyBlob(blob) else { errExit("agent returned a key other than ssh-mldsa-65") }
         if full {
-            print("ecdsa-sha2-nistp256 \(blob.base64EncodedString()) \(comment)")
+            print("\(SSHWire.keyType) \(blob.base64EncodedString()) \(comment)")
         } else {
-            print("256 \(sshFingerprint(blob)) \(comment) (ECDSA)")
+            print("\(SSHWire.publicKeySize * 8) \(sshFingerprint(blob)) \(comment) (ML-DSA-65)")
         }
     }
 }
@@ -73,14 +74,15 @@ public struct Add: ParsableCommand {
         commandName: "ssh-add",
         abstract: "Load, unload, or list Secure-Enclave keys in the agent.",
         discussion: """
-            With no arguments, loads the default key ~/.ssh/id_sod. Unlike stock
+            With no arguments, loads the default key ~/.ssh/id_sod_mldsa65. Unlike stock
             `ssh-add -s`, this talks to the agent with an empty PIN, so it never prompts.
             """
     )
 
     @Option(
         name: .customShort("a"),
-        help: ArgumentHelp("Agent socket (default $SSH_AUTH_SOCK, else ~/.ssh/sod-agent.sock).", valueName: "socket"))
+        help: ArgumentHelp(
+            "Agent socket (default $SSH_AUTH_SOCK, else ~/.ssh/sod-mldsa65-agent.sock).", valueName: "socket"))
     var socket: String?
 
     @Flag(name: .customShort("d"), help: "Unload the given key(s) instead of loading.")
@@ -98,7 +100,7 @@ public struct Add: ParsableCommand {
     @Flag(name: .customShort("L"), help: "List public keys of loaded keys.")
     var listFull = false
 
-    @Argument(help: "Handle file(s) to load or unload (default ~/.ssh/id_sod).")
+    @Argument(help: "Handle file(s) to load or unload (default ~/.ssh/id_sod_mldsa65).")
     var keyfiles: [String] = []
 
     public init() {}
@@ -116,7 +118,7 @@ public struct Add: ParsableCommand {
         }
 
         let removing = delete || deleteAlias
-        let paths = keyfiles.isEmpty ? ["~/.ssh/id_sod"] : keyfiles
+        let paths = keyfiles.isEmpty ? ["~/.ssh/id_sod_mldsa65"] : keyfiles
 
         if removing {
             for p in paths where !sendProvider(sock, type: SSHWire.Agent.removeSmartcardKey, provider: p) {

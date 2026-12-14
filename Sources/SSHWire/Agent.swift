@@ -138,7 +138,7 @@ extension SSHWire {
             var r = ByteReader(payload)
             guard let keyBlob = try? r.readString(),
                 let data = try? r.readString(),
-                let flags = try? r.readUInt32()
+                let flags = try? r.readUInt32(), r.isAtEnd
             else {
                 return .unsupported(type: type)
             }

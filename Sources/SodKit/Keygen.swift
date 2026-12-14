@@ -35,20 +35,20 @@ private func fingerprint(_ blob: Data) -> String { sshKeyFingerprint(blob) }
 public struct Keygen: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "ssh-keygen",
-        abstract: "Create a Secure-Enclave P-256 SSH key.",
+        abstract: "Create a Secure-Enclave ML-DSA-65 SSH key.",
         discussion: """
             Writes two files:
               <keyfile>       opaque Secure-Enclave handle (consumed only by sod; no usable secret)
-              <keyfile>.pub   standard "ecdsa-sha2-nistp256 ..." public-key line
+              <keyfile>.pub   standard "ssh-mldsa-65 ..." public-key line
 
             The private key is generated inside the Secure Enclave and never leaves it;
-            Touch ID is required for every signature. Only -t ecdsa is supported (the
-            Secure Enclave is P-256 only); -b and -N are rejected.
+            Touch ID is required for every signature. Only -t ssh-mldsa-65 is supported in sod 0.3; -b and -N are rejected.
             """
     )
 
     @Option(
-        name: .customShort("f"), help: ArgumentHelp("Output keyfile (default ~/.ssh/id_sod).", valueName: "keyfile"))
+        name: .customShort("f"),
+        help: ArgumentHelp("Output keyfile (default ~/.ssh/id_sod_mldsa65).", valueName: "keyfile"))
     var file: String?
 
     @Option(name: .customShort("C"), help: ArgumentHelp("Comment for the public-key line.", valueName: "comment"))
@@ -56,7 +56,7 @@ public struct Keygen: ParsableCommand {
 
     @Option(
         name: .customShort("t"),
-        help: ArgumentHelp("Key type — only 'ecdsa' (the Secure Enclave is P-256).", valueName: "type"))
+        help: ArgumentHelp("Key type — only 'ssh-mldsa-65'.", valueName: "type"))
     var type: String?
 
     @Flag(name: .customShort("y"), help: "Read a handle file (-f) and print its public-key line.")
@@ -64,7 +64,7 @@ public struct Keygen: ParsableCommand {
 
     @Option(
         name: .customShort("b"),
-        help: ArgumentHelp("Unsupported (Secure Enclave is fixed at P-256).", visibility: .private))
+        help: ArgumentHelp("Unsupported (ML-DSA-65 has fixed parameters).", visibility: .private))
     var bits: String?
 
     @Option(
@@ -75,11 +75,14 @@ public struct Keygen: ParsableCommand {
     public init() {}
 
     public func validate() throws {
-        if let t = type, t.lowercased() != "ecdsa" {
-            throw ValidationError("only '-t ecdsa' is supported (Secure Enclave is P-256 only); got '\(t)'")
+        if let comment, comment.contains(where: \.isNewline) {
+            throw ValidationError("the public-key comment must fit on one line")
+        }
+        if let t = type, t.lowercased() != "ssh-mldsa-65" {
+            throw ValidationError("only '-t ssh-mldsa-65' is supported; got '\(t)'")
         }
         if bits != nil {
-            throw ValidationError("-b is not supported (Secure Enclave keys are fixed at P-256)")
+            throw ValidationError("-b is not supported (ML-DSA-65 has fixed parameters)")
         }
         if passphrase != nil {
             throw ValidationError("-N is not supported (Touch ID presence replaces the passphrase)")
@@ -87,7 +90,7 @@ public struct Keygen: ParsableCommand {
     }
 
     public func run() throws {
-        let path = expandTilde(file ?? "~/.ssh/id_sod")
+        let path = expandTilde(file ?? "~/.ssh/id_sod_mldsa65")
 
         if extractPublic { extractPub(path: path); return }
 
@@ -96,6 +99,9 @@ public struct Keygen: ParsableCommand {
 
         // Refuse to clobber a file that isn't one of our handles (e.g. a real private key).
         let fm = FileManager.default
+        if !fm.fileExists(atPath: path), fm.fileExists(atPath: path + ".pub") {
+            errExit("a public key already exists at \(path).pub; choose a fresh path with -f")
+        }
         if fm.fileExists(atPath: path) {
             let existing = fm.contents(atPath: path) ?? Data()
             guard HandleFile.isHandleFile(existing) else {
@@ -110,13 +116,15 @@ public struct Keygen: ParsableCommand {
         }
 
         let backend = Backends.active()
-        let created: (handle: Data, publicKeyX963: Data)
+        let created: (handle: Data, publicKey: Data)
         do { created = try backend.createKey() } catch { errExit("\(error)") }
 
         do {
-            try writeFile(path, HandleFile.encode(kind: backend.kind, handle: created.handle), mode: 0o600)
+            try writeFile(
+                path, HandleFile.encode(kind: backend.kind, publicKey: created.publicKey, handle: created.handle),
+                mode: 0o600)
         } catch { errExit("\(error)") }
-        let pubLine = SSHWire.ecdsaP256PublicKeyLine(x963: created.publicKeyX963, comment: cmt)
+        let pubLine = SSHWire.publicKeyLine(raw: created.publicKey, comment: cmt)
         do {
             try writeFile(path + ".pub", Data((pubLine + "\n").utf8), mode: 0o644)
         } catch {
@@ -124,7 +132,7 @@ public struct Keygen: ParsableCommand {
             errExit("\(error)")
         }
 
-        let blob = SSHWire.ecdsaP256PublicKeyBlob(x963: created.publicKeyX963)
+        let blob = SSHWire.publicKeyBlob(raw: created.publicKey)
         print("Your identification has been saved in \(path)")
         print("Your public key has been saved in \(path).pub")
         print("The key fingerprint is:")
@@ -137,7 +145,7 @@ public struct Keygen: ParsableCommand {
     private func extractPub(path: String) {
         let fm = FileManager.default
         guard let data = fm.contents(atPath: path), let decoded = HandleFile.decode(data) else {
-            errExit("not a sod handle file: \(path)")
+            errExit("expected a sod 0.3 ML-DSA-65 handle: \(path)")
         }
         let backend = Backends.active()
         guard backend.kind == decoded.kind else {
@@ -145,8 +153,6 @@ public struct Keygen: ParsableCommand {
                 "handle is for a different backend (kind \(decoded.kind)); this build uses "
                     + "\(backend.isMock ? "the mock backend" : "the Secure Enclave")")
         }
-        let x963: Data
-        do { x963 = try backend.publicKey(forHandle: decoded.handle) } catch { errExit("\(error)") }
-        print(SSHWire.ecdsaP256PublicKeyLine(x963: x963, comment: comment ?? ""))
+        print(SSHWire.publicKeyLine(raw: decoded.publicKey, comment: comment ?? ""))
     }
 }

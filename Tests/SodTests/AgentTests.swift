@@ -9,13 +9,14 @@ import SSHWire
 /// add/identities/sign/remove/remove-all without a socket, sshd, or Touch ID.
 func runAgentSuite(_ h: Harness) {
     let dir = h.tempDir()
-    let backend = MockP256Backend()
+    let backend = MockMLDSA65Backend()
     let created = try! backend.createKey()
     let keyPath = dir + "/id"
-    try! HandleFile.encode(kind: backend.kind, handle: created.handle).write(to: URL(fileURLWithPath: keyPath))
-    let pubLine = SSHWire.ecdsaP256PublicKeyLine(x963: created.publicKeyX963, comment: "k@test") + "\n"
+    try! HandleFile.encode(kind: backend.kind, publicKey: created.publicKey, handle: created.handle).write(
+        to: URL(fileURLWithPath: keyPath))
+    let pubLine = SSHWire.publicKeyLine(raw: created.publicKey, comment: "k@test") + "\n"
     try! Data(pubLine.utf8).write(to: URL(fileURLWithPath: keyPath + ".pub"))
-    let expectedBlob = SSHWire.ecdsaP256PublicKeyBlob(x963: created.publicKeyX963)
+    let expectedBlob = SSHWire.publicKeyBlob(raw: created.publicKey)
 
     let state = AgentState(backend: backend)
 
@@ -68,11 +69,19 @@ func runAgentSuite(_ h: Harness) {
             handleRequest(type: SSHWire.Agent.signRequest, payload: signReq, state: state))
         h.eq(st, SSHWire.Agent.signResponse, "sign response type")
         var rr = ByteReader(sp)
-        let (rRaw, sRaw) = try SSHWire.parseEcdsaP256SignatureBlob(try rr.readString())
-        let pub = try P256.Signing.PublicKey(x963Representation: created.publicKeyX963)
-        let sig = try P256.Signing.ECDSASignature(rawRepresentation: h.leftPad32(rRaw) + h.leftPad32(sRaw))
+        var signature = ByteReader(try rr.readString())
+        h.eq(try signature.readString(), Data("ssh-mldsa-65".utf8), "ML-DSA-65 response")
+        let sig = try signature.readString()
+        let pub = try MLDSA65.PublicKey(rawRepresentation: created.publicKey)
         h.ok(pub.isValidSignature(sig, for: msg), "agent signature verifies against mock pubkey")
     } catch { h.fail("sign threw \(error)") }
+
+    for flags in [UInt32(1), UInt32(2), UInt32(4)] {
+        let request = SSHWire.string(expectedBlob) + SSHWire.string(msg) + SSHWire.uint32(flags)
+        h.eqFramed(handleRequest(type: 13, payload: request, state: state), type: 5, "reject unsupported sign flags")
+    }
+    h.eqFramed(
+        handleRequest(type: 13, payload: signReq + Data([0]), state: state), type: 5, "reject trailing sign data")
 
     // sign with an unknown key blob -> FAILURE.
     let bad = SSHWire.string(Data([0, 1, 2])) + SSHWire.string(msg) + SSHWire.uint32(0)

@@ -8,11 +8,17 @@ cd "$(dirname "$0")/.."
 bash scripts/gen-version.sh
 mkdir -p dist
 
+# Some SwiftPM versions reuse the same --show-bin-path for successive architectures.
+# Keep each finished slice until lipo has read both.
+stage="$(mktemp -d "$PWD/dist/.slices.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+unset SE_SSH_MOCK
 slices=()
 for arch in arm64 x86_64; do
   echo "== building $arch slice =="
-  swift build -c release --arch "$arch"
-  slices+=("$(swift build -c release --arch "$arch" --show-bin-path)/sd")
+  swift build -c release --arch "$arch" --product sd
+  cp "$(swift build -c release --arch "$arch" --show-bin-path)/sd" "$stage/$arch"
+  slices+=("$stage/$arch")
 done
 
 lipo -create -output dist/sd "${slices[@]}"

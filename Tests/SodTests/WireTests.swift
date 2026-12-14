@@ -1,10 +1,6 @@
-import CryptoKit  // test-only: produce real ECDSA vectors; SSHWire itself imports none of this
+import CryptoKit  // test-only: produce ML-DSA-65 signatures; SSHWire itself imports none of this
 import Foundation
 import SSHWire
-
-// Vector captured 2026-06-25 from `ssh-keygen -t ecdsa -b 256 -C vector@m0`.
-private let realPubBlobB64 =
-    "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBLrfTOpAMyG7gBdNExBavhwNXAx/Sd1W4A1lreztfwY37vHS7yZuOQXeXsDl8GRtUSk4jCPPdjUqd3fND4IxzGk="
 
 extension Harness {
     /// The pure SSHWire suite (no Secure Enclave / Touch ID); always runs.
@@ -26,14 +22,6 @@ extension Harness {
         eqData(SSHWire.string("abc"), Data([0, 0, 0, 3, 0x61, 0x62, 0x63]), "string utf8")
         eqData(SSHWire.string(Data()), Data([0, 0, 0, 0]), "string empty")
 
-        // mpint — the classic ECDSA-over-ssh-agent bug (RFC 4251 §5).
-        eqData(SSHWire.mpint(Data([])), Data([0, 0, 0, 0]), "mpint zero")
-        eqData(SSHWire.mpint(Data([0x00, 0x00])), Data([0, 0, 0, 0]), "mpint all-zero")
-        eqData(SSHWire.mpint(Data([0x80])), Data([0, 0, 0, 2, 0x00, 0x80]), "mpint high-bit pad")
-        eqData(SSHWire.mpint(Data([0x7f])), Data([0, 0, 0, 1, 0x7f]), "mpint no pad")
-        eqData(SSHWire.mpint(Data([0x01, 0x02, 0x03, 0x04])), Data([0, 0, 0, 4, 1, 2, 3, 4]), "mpint plain")
-        eqData(SSHWire.mpint(Data([0x00, 0x80, 0x01])), Data([0, 0, 0, 3, 0x00, 0x80, 0x01]), "mpint strip-then-pad")
-        eqData(SSHWire.mpint(Data([0x00, 0x7f, 0x01])), Data([0, 0, 0, 2, 0x7f, 0x01]), "mpint strip-no-pad")
     }
 
     func runByteReader() {
@@ -53,45 +41,30 @@ extension Harness {
     }
 
     func runPubKey() throws {
-        let blob = Data(base64Encoded: realPubBlobB64)!
-        let (curve, q) = try SSHWire.parseEcdsaP256PublicKeyBlob(blob)
-        eq(curve, "nistp256", "pub curve")
-        eq(q.count, 65, "pub Q length")
-        eq(q.first, 0x04, "pub Q uncompressed marker")
-        eqData(SSHWire.ecdsaP256PublicKeyBlob(x963: q), blob, "pub blob rebuild matches ssh-keygen")
-        eq(
-            SSHWire.ecdsaP256PublicKeyLine(x963: q, comment: "vector@m0"),
-            "ecdsa-sha2-nistp256 \(realPubBlobB64) vector@m0", "pub line matches ssh-keygen")
-        eq(
-            SSHWire.ecdsaP256PublicKeyLine(x963: q, comment: ""),
-            "ecdsa-sha2-nistp256 \(realPubBlobB64)", "pub line no comment")
-    }
-
-    func leftPad32(_ mpintContent: Data) -> Data {
-        var b = [UInt8](mpintContent)
-        while b.count > 32, b.first == 0x00 { b.removeFirst() }  // drop mpint sign pad
-        while b.count < 32 { b.insert(0x00, at: 0) }  // left-pad to fixed width
-        return Data(b)
+        let key = try MLDSA65.PrivateKey().publicKey.rawRepresentation
+        let blob = SSHWire.publicKeyBlob(raw: key)
+        var reader = ByteReader(blob)
+        eq(try reader.readString(), Data("ssh-mldsa-65".utf8), "public key type")
+        eq(try reader.readString(), key, "raw FIPS 204 key")
+        ok(reader.isAtEnd && SSHWire.isPublicKeyBlob(blob), "complete public key")
+        ok(!SSHWire.isPublicKeyBlob(blob + Data([0])), "reject trailing data")
+        ok(!SSHWire.isPublicKeyBlob(SSHWire.publicKeyBlob(raw: key.dropLast())), "reject short key")
+        let line = "ssh-mldsa-65 " + blob.base64EncodedString()
+        eq(SSHWire.publicKeyLine(raw: key, comment: ""), line, "public line without comment")
+        eq(SSHWire.publicKeyLine(raw: key, comment: "test"), line + " test", "public line with comment")
     }
 
     func runSignature() throws {
-        let key = P256.Signing.PrivateKey()  // plain P-256: same raw r‖s as the SE key, no Touch ID
-        for i in 0..<64 {  // exercise high-bit / short r,s cases
-            let msg = Data("message number \(i) for ecdsa sig encoding".utf8)
-            let sig = try key.signature(for: msg)
-            eq(sig.rawRepresentation.count, 64, "raw sig 64B (iter \(i))")
-
-            let sblob = try SSHWire.ecdsaP256SignatureBlob(rawRS: sig.rawRepresentation)
-            var outer = ByteReader(sblob)
-            eq(String(decoding: try outer.readString(), as: UTF8.self), "ecdsa-sha2-nistp256", "sig type (iter \(i))")
-
-            let (r, s) = try SSHWire.parseEcdsaP256SignatureBlob(sblob)
-            let recon = try P256.Signing.ECDSASignature(rawRepresentation: leftPad32(r) + leftPad32(s))
-            ok(key.publicKey.isValidSignature(recon, for: msg), "sig encode round-trips & verifies (iter \(i))")
-        }
-        throwsErr("sig rejects wrong length") {
-            _ = try SSHWire.ecdsaP256SignatureBlob(rawRS: Data(repeating: 0, count: 63))
-        }
+        let key = try MLDSA65.PrivateKey()
+        let message = Data("sod signature".utf8)
+        let signature = try key.signature(for: message)
+        var reader = ByteReader(try SSHWire.signatureBlob(raw: signature))
+        eq(try reader.readString(), Data("ssh-mldsa-65".utf8), "signature type")
+        let raw = try reader.readString()
+        ok(reader.isAtEnd && raw.count == 3309, "exact signature framing")
+        ok(key.publicKey.isValidSignature(raw, for: message), "raw signature verifies")
+        ok(!key.publicKey.isValidSignature(raw, for: message + Data([0])), "reject altered message")
+        throwsErr("reject short signature") { _ = try SSHWire.signatureBlob(raw: signature.dropLast()) }
     }
 
     func runFraming() throws {
