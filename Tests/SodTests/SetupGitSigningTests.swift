@@ -1,43 +1,47 @@
 import Foundation
+import SSHWire
 import SodKit
 
 /// Pure tests for the setup-git-signing planner and helpers. No git binary, no I/O — runs
 /// unconditionally (like the Doctor/CopyId helper suites).
 func runSetupGitSigningSuite(_ h: Harness) {
-    let pub = "ecdsa-sha2-nistp256 QUJDRA== me@host"  // QUJDRA== decodes to "ABCD"
+    let blob = SSHWire.publicKeyBlob(raw: Data(repeating: 42, count: SSHWire.publicKeySize)).base64EncodedString()
+    let pub = "ssh-mldsa-65 \(blob) me@host"
+    h.ok(parsePubKeyTypeBlob("ecdsa-sha2-nistp256 \(blob)") == nil, "reject legacy key type")
+    h.ok(parsePubKeyTypeBlob("ssh-mldsa-65 QUJDRA==") == nil, "reject mislabeled blob")
 
     // --- parsePubKeyTypeBlob ---
     if let (t, b) = parsePubKeyTypeBlob(pub) {
-        h.eq(t, "ecdsa-sha2-nistp256", "parsePub: keytype")
-        h.eq(b, "QUJDRA==", "parsePub: blob (comment dropped)")
+        h.eq(t, "ssh-mldsa-65", "parsePub: keytype")
+        h.eq(b, blob, "parsePub: blob (comment dropped)")
     } else {
         h.fail("parsePub: expected a parse")
     }
-    h.ok(parsePubKeyTypeBlob("ecdsa-sha2-nistp256\n") == nil, "parsePub: one field → nil")
-    h.ok(parsePubKeyTypeBlob("ecdsa-sha2-nistp256 not!base64!") == nil, "parsePub: bad base64 → nil")
+    h.ok(parsePubKeyTypeBlob("ssh-mldsa-65\n") == nil, "parsePub: one field → nil")
+    h.ok(parsePubKeyTypeBlob("ssh-mldsa-65 not!base64!") == nil, "parsePub: bad base64 → nil")
     h.ok(parsePubKeyTypeBlob("ssh-dss QUJDRA==") == nil, "parsePub: unknown keytype → nil")
-    if let (t2, _) = parsePubKeyTypeBlob("ecdsa-sha2-nistp256 QUJDRA==\ngarbage") {
-        h.eq(t2, "ecdsa-sha2-nistp256", "parsePub: multi-line uses first line")
+    if let (t2, _) = parsePubKeyTypeBlob("ssh-mldsa-65 \(blob)\ngarbage") {
+        h.eq(t2, "ssh-mldsa-65", "parsePub: multi-line uses first line")
     } else {
         h.fail("parsePub: multi-line")
     }
 
     // --- allowedSignersLine ---
     h.eq(
-        allowedSignersLine(email: "me@x.com", pubLine: pub), "me@x.com ecdsa-sha2-nistp256 QUJDRA==",
+        allowedSignersLine(email: "me@x.com", pubLine: pub), "me@x.com ssh-mldsa-65 \(blob)",
         "signersLine: builds email keytype blob")
     h.ok(allowedSignersLine(email: "me@x.com", pubLine: "junk") == nil, "signersLine: bad pub → nil")
 
     // --- allowedSignersContains (matches on the blob token) ---
-    let line = "me@x.com ecdsa-sha2-nistp256 QUJDRA=="
+    let line = "me@x.com ssh-mldsa-65 \(blob)"
     h.ok(
-        allowedSignersContains(contents: "other@y.com ecdsa-sha2-nistp256 QUJDRA==\n", line: line),
+        allowedSignersContains(contents: "other@y.com ssh-mldsa-65 \(blob)\n", line: line),
         "contains: same blob, different principal")
     h.ok(
-        allowedSignersContains(contents: "# note\n\n  me@x.com ecdsa-sha2-nistp256 QUJDRA==  \n", line: line),
+        allowedSignersContains(contents: "# note\n\n  me@x.com ssh-mldsa-65 \(blob)  \n", line: line),
         "contains: ignores comments/blanks/whitespace")
     h.ok(
-        !allowedSignersContains(contents: "me@x.com ecdsa-sha2-nistp256 QUJDRQ==\n", line: line),
+        !allowedSignersContains(contents: "me@x.com ssh-mldsa-65 QUJDRQ==\n", line: line),
         "contains: different blob → false")
     h.ok(!allowedSignersContains(contents: "", line: line), "contains: empty → false")
 
@@ -65,7 +69,7 @@ func runSetupGitSigningSuite(_ h: Harness) {
     h.ok(githubNoReplyEmail("bad name") == nil, "noreply: implausible username → nil")
 
     // --- computeGitSigningPlan ---
-    let pubPath = "/Users/me/.ssh/id_sod.pub"
+    let pubPath = "/Users/me/.ssh/id_sod_mldsa65.pub"
     let signersPath = "/Users/me/.ssh/allowed_signers"
     func desired(
         signCommits: Bool = true, signTags: Bool = true, email: String = "me@x.com",
@@ -73,7 +77,7 @@ func runSetupGitSigningSuite(_ h: Harness) {
     ) -> GitSigningDesired {
         GitSigningDesired(
             pubPath: pubPath, allowedSignersPath: signersPath, email: email,
-            allowedSignersLine: "\(email) ecdsa-sha2-nistp256 QUJDRA==",
+            allowedSignersLine: "\(email) ssh-mldsa-65 \(blob)",
             userEmailToSet: userEmailToSet, signCommits: signCommits, signTags: signTags)
     }
     func setsKey(_ plan: GitSigningPlan, _ key: String) -> Bool {

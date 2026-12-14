@@ -64,7 +64,7 @@ public final class AgentState {
     }
 
     /// Retain a provider path unconditionally — no existence check — so it is re-resolved
-    /// on every request. Used to always offer the canonical key ~/.ssh/id_sod: it shows up
+    /// on every request. Used to always offer the canonical key ~/.ssh/id_sod_mldsa65: it shows up
     /// in the agent as soon as the file exists, and can still be dropped at runtime with
     /// `ssh-add -d`/`-D` (until the agent restarts and offers it again).
     public func alwaysOffer(_ path: String) {
@@ -186,27 +186,22 @@ public func handleRequest(
 
     switch request {
     case .requestIdentities:
-        // No biometrics: reconstructing a key and reading its public key never prompts.
-        var ids: [SSHWire.AgentIdentity] = []
-        for h in state.handles() {
-            guard let x963 = try? state.backend.publicKey(forHandle: h.handle) else { continue }
-            ids.append(SSHWire.AgentIdentity(keyBlob: SSHWire.ecdsaP256PublicKeyBlob(x963: x963), comment: h.comment))
+        let ids = state.handles().map { h in
+            SSHWire.AgentIdentity(keyBlob: SSHWire.publicKeyBlob(raw: h.publicKey), comment: h.comment)
         }
         return SSHWire.identitiesAnswer(ids)
 
-    case .signRequest(let keyBlob, let data, _):  // flags ignored (RSA-only)
-        for h in state.handles() {
-            guard let x963 = try? state.backend.publicKey(forHandle: h.handle),
-                SSHWire.ecdsaP256PublicKeyBlob(x963: x963) == keyBlob
-            else { continue }
+    case .signRequest(let keyBlob, let data, let flags):
+        guard flags == 0 else { return SSHWire.failure() }
+        for h in state.handles() where SSHWire.publicKeyBlob(raw: h.publicKey) == keyBlob {
             do {
                 // Touch ID (real backend), with a reason that names what's being signed — and for
                 // whom / to where, when the peer is known. On a forwarded connection the peer is
                 // only the local relaying ssh, which says nothing about the remote requester, so
                 // no context.
                 let reason = signReason(for: data, peer: conn.forwarding ? nil : conn.peer)
-                let raw = try state.backend.sign(handle: h.handle, data: data, reason: reason)
-                return SSHWire.signResponse(signatureBlob: try SSHWire.ecdsaP256SignatureBlob(rawRS: raw))
+                let raw = try state.backend.sign(handle: h.handle, publicKey: h.publicKey, data: data, reason: reason)
+                return SSHWire.signResponse(signatureBlob: try SSHWire.signatureBlob(raw: raw))
             } catch {
                 elog("sign failed: \(error)")
                 return SSHWire.failure()
@@ -336,9 +331,9 @@ private func runListen(socketPath: String, providers: [String], detach: Bool, al
     let state = AgentState(backend: backend, refuseForwarding: !allowForwarding)
     if allowForwarding { elog("agent forwarding ALLOWED (--allow-agent-forwarding)") }
     for p in providers where !state.add(p) { elog("warning: no sod handle at \(p)") }
-    // The default key is canonical: always serve ~/.ssh/id_sod, resolved per request so it
+    // The default key is canonical: always serve ~/.ssh/id_sod_mldsa65, resolved per request so it
     // appears as soon as it exists. Drop it for the session with `sd ssh-add -d`/`-D`.
-    state.alwaysOffer(expandTilde("~/.ssh/id_sod"))
+    state.alwaysOffer(expandTilde("~/.ssh/id_sod_mldsa65"))
 
     let server = UnixSocketServer(path: socketPath)
     do { try server.bindAndListen() } catch { errExit("\(error)") }
@@ -349,7 +344,7 @@ private func runListen(socketPath: String, providers: [String], detach: Bool, al
     elog(
         "listening on \(socketPath)  backend: \(backend.isMock ? "MOCK (no Touch ID)" : "Secure Enclave (Touch ID on sign)")"
     )
-    elog("serving ~/.ssh/id_sod automatically; load more with:  sd ssh-add <keyfile>")
+    elog("serving ~/.ssh/id_sod_mldsa65 automatically; load more with:  sd ssh-add <keyfile>")
     server.acceptLoop { serve($0, state: state) }
     exit(0)
 }
@@ -386,7 +381,7 @@ public struct Agent: ParsableCommand {
 
                 eval "$(sd ssh-agent)"
 
-            The default key ~/.ssh/id_sod is served automatically (no `sd ssh-add` needed);
+            The default key ~/.ssh/id_sod_mldsa65 is served automatically (no `sd ssh-add` needed);
             drop it with `sd ssh-add -d`/`-D`. Use `ssh` as usual; Touch ID is requested on
             each signature. Extra handle files or directories given as arguments are also
             loaded when the agent starts.
@@ -395,7 +390,7 @@ public struct Agent: ParsableCommand {
 
     @Option(
         name: .customShort("a"),
-        help: ArgumentHelp("Agent socket path (default ~/.ssh/sod-agent.sock).", valueName: "socket"))
+        help: ArgumentHelp("Agent socket path (default ~/.ssh/sod-mldsa65-agent.sock).", valueName: "socket"))
     var socket: String?
 
     @Flag(name: .customShort("s"), help: "Force Bourne-shell (sh) output for the env.")
@@ -416,9 +411,8 @@ public struct Agent: ParsableCommand {
     @Flag(
         name: .long,
         help: """
-            Permit agent forwarding (ssh -A). Off by default: the agent refuses to sign for or \
-            list keys over a forwarded connection, so a remote host can't use this Secure-Enclave \
-            key. ProxyJump (-J) and direct connections are unaffected either way.
+            Allow requests marked as forwarded by session-bind@openssh.com. PKIX-SSH 20.1 does
+            not send this extension. Use ForwardAgent no with that client.
             """)
     var allowAgentForwarding = false
 
@@ -431,7 +425,7 @@ public struct Agent: ParsableCommand {
     public init() {}
 
     public func run() throws {
-        let sock = expandTilde(socket ?? "~/.ssh/sod-agent.sock")
+        let sock = expandTilde(socket ?? "~/.ssh/sod-mldsa65-agent.sock")
         let provs = providers.map { expandTilde($0) }
 
         let allowFwd = allowAgentForwarding

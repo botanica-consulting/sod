@@ -3,10 +3,12 @@ import Foundation
 /// A handle file discovered in a directory scan.
 public struct DiscoveredHandle {
     public let path: String
+    public let publicKey: Data
     public let handle: Data
     public let comment: String
-    public init(path: String, handle: Data, comment: String) {
+    public init(path: String, publicKey: Data, handle: Data, comment: String) {
         self.path = path
+        self.publicKey = publicKey
         self.handle = handle
         self.comment = comment
     }
@@ -29,7 +31,8 @@ public enum HandleScanner {
                 decoded.kind == kind
             else { continue }
             let comment = pubComment(path + ".pub") ?? name
-            result.append(DiscoveredHandle(path: path, handle: decoded.handle, comment: comment))
+            result.append(
+                DiscoveredHandle(path: path, publicKey: decoded.publicKey, handle: decoded.handle, comment: comment))
         }
         return result
     }
@@ -46,7 +49,9 @@ public enum HandleScanner {
             decoded.kind == kind
         else { return [] }
         let comment = pubComment(provider + ".pub") ?? (provider as NSString).lastPathComponent
-        return [DiscoveredHandle(path: provider, handle: decoded.handle, comment: comment)]
+        return [
+            DiscoveredHandle(path: provider, publicKey: decoded.publicKey, handle: decoded.handle, comment: comment)
+        ]
     }
 
     private static func pubComment(_ pubPath: String) -> String? {

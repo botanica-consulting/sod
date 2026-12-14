@@ -30,13 +30,13 @@ public struct SecureEnclaveBackend: KeyBackend {
         return ac
     }
 
-    public func createKey() throws -> (handle: Data, publicKeyX963: Data) {
+    public func createKey() throws -> (handle: Data, publicKey: Data) {
         guard SecureEnclave.isAvailable else {
             throw KeyBackendError.unavailable("SecureEnclave.isAvailable == false")
         }
         do {
-            let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: try accessControl())
-            return (key.dataRepresentation, key.publicKey.x963Representation)
+            let key = try SecureEnclave.MLDSA65.PrivateKey(accessControl: try accessControl())
+            return (key.dataRepresentation, key.publicKey.rawRepresentation)
         } catch let e as KeyBackendError {
             throw e
         } catch {
@@ -44,16 +44,7 @@ public struct SecureEnclaveBackend: KeyBackend {
         }
     }
 
-    public func publicKey(forHandle handle: Data) throws -> Data {
-        do {
-            let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle)
-            return key.publicKey.x963Representation
-        } catch {
-            throw KeyBackendError.load("\(error)")
-        }
-    }
-
-    public func sign(handle: Data, data: Data, reason: String) throws -> Data {
+    public func sign(handle: Data, publicKey: Data, data: Data, reason: String) throws -> Data {
         do {
             // Authenticate once with our own prompt text, then hand the already-authenticated
             // context to the signing operation so it doesn't prompt a second time. A fresh
@@ -62,9 +53,12 @@ public struct SecureEnclaveBackend: KeyBackend {
             // bypass presence.
             let context = LAContext()
             try authenticatePresence(context, reason: reason)
-            let key = try SecureEnclave.P256.Signing.PrivateKey(
+            let key = try SecureEnclave.MLDSA65.PrivateKey(
                 dataRepresentation: handle, authenticationContext: context)
-            return try key.signature(for: data).rawRepresentation
+            guard key.publicKey.rawRepresentation == publicKey else {
+                throw KeyBackendError.sign("public key does not match the stored handle")
+            }
+            return try key.signature(for: data)
         } catch let e as KeyBackendError {
             throw e
         } catch {
@@ -78,17 +72,20 @@ public struct SecureEnclaveBackend: KeyBackend {
         let ac = try accessControl()
         let sem = DispatchSemaphore(value: 0)
         let box = AuthResultBox()
-        context.evaluateAccessControl(ac, operation: .useKeySign, localizedReason: reason) { _, error in
+        context.evaluateAccessControl(ac, operation: .useKeySign, localizedReason: reason) { success, error in
+            box.success = success
             box.error = error
             sem.signal()
         }
         sem.wait()  // happens-after the reply, so the read below sees the stored error
         if let error = box.error { throw error }
+        guard box.success else { throw KeyBackendError.sign("user presence was denied") }
     }
 }
 
 /// One-shot carrier for the auth reply across the (Sendable) `evaluateAccessControl` callback.
 /// Safe because the `DispatchSemaphore` orders the write (in the callback) before the read.
 private final class AuthResultBox: @unchecked Sendable {
+    var success = false
     var error: Error?
 }

@@ -9,7 +9,7 @@
 .Cm ssh-keygen
 .Op Fl f Ar keyfile
 .Op Fl C Ar comment
-.Op Fl t Cm ecdsa
+.Op Fl t Cm ssh-mldsa-65
 .Op Fl y
 .Nm
 .Cm ssh-agent
@@ -47,25 +47,25 @@
 .Sh DESCRIPTION
 .Nm
 keeps an SSH authentication key in the Secure Enclave and serves it to stock
-OpenSSH over the ssh-agent protocol.
+ssh-mldsa-65-capable clients over the ssh-agent protocol.
 The private key is generated inside the Secure Enclave and never leaves it;
 Touch ID is required for every signature.
 The commands mirror the OpenSSH tools they imitate.
 .Ss sd ssh-keygen
-Create a Secure-Enclave P-256 key: an opaque handle file plus a standard
+Create a Secure-Enclave ML-DSA-65 key: an opaque handle file plus a standard
 .Pa .pub
 public-key line.
 .Bl -tag -width "-C comment"
 .It Fl f Ar keyfile
 Output keyfile (default
-.Pa ~/.ssh/id_sod ) .
+.Pa ~/.ssh/id_sod_mldsa65 ) .
 .It Fl C Ar comment
 Comment for the public-key line (default
 .Ar user@host ) .
-.It Fl t Cm ecdsa
+.It Fl t Cm ssh-mldsa-65
 Key type; only
-.Cm ecdsa
-is accepted (the Secure Enclave is P-256 only).
+.Cm ssh-mldsa-65
+is accepted by sod 0.3.
 .It Fl y
 Read a handle file and print its public-key line.
 .El
@@ -77,7 +77,7 @@ prints shell commands to set
 .Dl eval \&"$(sd ssh-agent)\&"
 .Pp
 The default key
-.Pa ~/.ssh/id_sod
+.Pa ~/.ssh/id_sod_mldsa65
 is served automatically; no
 .Cm sd ssh-add
 is needed.
@@ -88,7 +88,7 @@ or
 .Bl -tag -width "-a socket"
 .It Fl a Ar socket
 Socket path (default
-.Pa ~/.ssh/sod-agent.sock ) .
+.Pa ~/.ssh/sod-mldsa65-agent.sock ) .
 .It Fl s | Fl c
 Force Bourne-shell (sh) or C-shell (csh) env output (default: detect from
 .Ev SHELL ) .
@@ -112,13 +112,13 @@ below.
 .Ss sd ssh-add
 Load, unload, or list keys.
 With no arguments, loads the default key
-.Pa ~/.ssh/id_sod .
+.Pa ~/.ssh/id_sod_mldsa65 .
 .Bl -tag -width "-a socket"
 .It Fl a Ar socket
 Agent socket (default
 .Ev SSH_AUTH_SOCK ,
 else
-.Pa ~/.ssh/sod-agent.sock ) .
+.Pa ~/.ssh/sod-mldsa65-agent.sock ) .
 .It Fl d , Fl e
 Unload the given key(s).
 .It Fl D
@@ -137,7 +137,7 @@ A thin wrapper over
 that defaults the identity
 .Pq Fl i
 to
-.Pa ~/.ssh/id_sod.pub
+.Pa ~/.ssh/id_sod_mldsa65.pub
 and forwards all other arguments unchanged, so
 .Dl sd ssh-copy-id user@host
 installs the Secure-Enclave public key on
@@ -147,13 +147,13 @@ Pass your own
 to override the default.
 .Ss sd install
 Set up everything in one step: if the default key
-.Pa ~/.ssh/id_sod
+.Pa ~/.ssh/id_sod_mldsa65
 does not exist, offer to create it, then install a per-user LaunchAgent
 that runs
 .Cm sd ssh-agent
 on a fixed socket at login (restarting it if it exits).
 The agent serves
-.Pa ~/.ssh/id_sod
+.Pa ~/.ssh/id_sod_mldsa65
 automatically, so no
 .Cm sd ssh-add
 is required.
@@ -168,7 +168,7 @@ it never edits your shell files itself.
 .Bl -tag -width "-a socket"
 .It Fl a Ar socket
 Socket path (default
-.Pa ~/.ssh/sod-agent.sock ) .
+.Pa ~/.ssh/sod-mldsa65-agent.sock ) .
 .El
 .Pp
 To use
@@ -176,7 +176,7 @@ To use
 for only some hosts and keep your existing agent for the rest, skip the
 .Ev SSH_AUTH_SOCK
 line and instead set
-.Cm IdentityAgent ~/.ssh/sod-agent.sock
+.Cm IdentityAgent ~/.ssh/sod-mldsa65-agent.sock
 per-host in
 .Xr ssh_config 5 .
 .Ss sd uninstall
@@ -186,7 +186,7 @@ Remove the LaunchAgent installed by
 Check the health of your setup and print actionable hints; read-only, it
 inspects but never changes anything.
 It reports whether the Secure Enclave is available, the default key
-.Pa ~/.ssh/id_sod
+.Pa ~/.ssh/id_sod_mldsa65
 exists, the login agent is installed and loaded, the agent socket is live and
 holds your key, and whether
 .Ev SSH_AUTH_SOCK
@@ -226,26 +226,10 @@ or
 opting out of a bit this repo already has on turns it back off.
 It never sets
 .Cm user.name .
-For GitHub's Verified badge the tag's email must be a verified GitHub email
-(the tagger line is what GitHub checks).
-If you already have a
-.Cm user.email
-configured (locally or globally) it is left untouched; otherwise it asks for
-your GitHub username and sets a repo-local
-.Cm user.email
-of
-.Ar user Ns @users.noreply.github.com ,
-a verified no-reply address \(en so
-.Fl -github-user Ar alice
-maps to
-.Cm user.email=alice@users.noreply.github.com .
-Under
-.Fl y
-it cannot prompt, so pass
-.Fl -github-user
-or
-.Fl -email .
-.Pq If you do not know your GitHub username: Ic gh api user --jq .login .
+Git signing additionally requires an SSHSIG helper with ssh-mldsa-65 and
+.Fl Y
+support.
+PKIX-SSH 20.1 does not implement SSHSIG.
 .Bl -tag -width "-github-user user"
 .It Fl -no-auto-sign-commits
 Do not set
@@ -275,7 +259,7 @@ configured; required in that case under
 .Fl y .
 .It Fl -key Ar keyfile
 Public key to sign with (default
-.Pa ~/.ssh/id_sod.pub ) .
+.Pa ~/.ssh/id_sod_mldsa65.pub ) .
 .It Fl -allowed-signers Ar file
 The allowed_signers file to record your key in and point
 .Cm gpg.ssh.allowedSignersFile
@@ -293,12 +277,12 @@ Default agent socket for
 .Cm ssh-add .
 .El
 .Sh FILES
-.Bl -tag -width "~/.ssh/sod-agent.sock"
-.It Pa ~/.ssh/id_sod
+.Bl -tag -width "~/.ssh/sod-mldsa65-agent.sock"
+.It Pa ~/.ssh/id_sod_mldsa65
 Default key handle.
-.It Pa ~/.ssh/id_sod.pub
+.It Pa ~/.ssh/id_sod_mldsa65.pub
 Default public key.
-.It Pa ~/.ssh/sod-agent.sock
+.It Pa ~/.ssh/sod-mldsa65-agent.sock
 Default agent socket.
 .El
 .Sh EXAMPLES
@@ -312,10 +296,10 @@ sd ssh-add
 .Pp
 Or run a throwaway agent in the current shell, load a key, and connect:
 .Bd -literal -offset indent
-sd ssh-keygen -f ~/.ssh/id_sod
+sd ssh-keygen -f ~/.ssh/id_sod_mldsa65
 eval \&"$(sd ssh-agent)\&"
-sd ssh-add ~/.ssh/id_sod
-ssh -i ~/.ssh/id_sod user@host
+sd ssh-add ~/.ssh/id_sod_mldsa65
+ssh -a -i ~/.ssh/id_sod_mldsa65.pub user@host
 .Ed
 .Sh SEE ALSO
 .Xr gh 1 ,
@@ -329,8 +313,8 @@ ssh -i ~/.ssh/id_sod user@host
 .Sh AUTHORS
 .An Botanica Software Labs
 .Sh CAVEATS
-macOS only.
-The Secure Enclave requires Apple Silicon or a T2 chip.
+macOS 26 or later and a Secure Enclave supporting ML-DSA-65 are required.
+Both SSH peers must support ssh-mldsa-65, as in PKIX-SSH 20.1.
 .Pp
 The agent does not enforce
 .Xr ssh-add 1
@@ -355,8 +339,9 @@ Use
 to permit it.
 Detection relies on the
 .Ql session-bind@openssh.com
-binding sent by OpenSSH 8.9 and later; older clients that forward an agent
-cannot be distinguished.
+binding.
+PKIX-SSH 20.1 does not send it.
+Use ForwardAgent no on that client.
 .Pp
 The Touch ID prompt names what is being signed and, when known, for what: the
 repository containing the requesting process's working directory for git

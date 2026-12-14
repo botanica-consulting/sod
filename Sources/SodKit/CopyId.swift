@@ -2,16 +2,24 @@ import ArgumentParser
 import Foundation
 import SEKeyStore
 
-/// Whether the forwarded arguments already name an identity file (`-i file` or `-i<file>`),
-/// in which case the wrapper must NOT inject the default sod key. Pure for unit testing.
-public func sshCopyIdHasIdentity(_ args: [String]) -> Bool {
-    args.contains("-i") || args.contains { $0.hasPrefix("-i") && $0.count > 2 }
-}
-
-/// The full ssh-copy-id argument vector: `-i <defaultPub>` prepended unless the caller
-/// already passed their own identity. Pure for unit testing.
-public func sshCopyIdArgs(_ passthrough: [String], defaultPub: String) -> [String] {
-    sshCopyIdHasIdentity(passthrough) ? passthrough : ["-i", defaultPub] + passthrough
+/// Normalize the identity to one explicit .pub path. ssh-copy-id's optional -i
+/// argument otherwise permits it to select an unrelated key from the agent.
+public func sshCopyIdArgs(_ args: [String], defaultPub: String) throws -> [String] {
+    var remaining = args
+    var path = defaultPub
+    if let index = remaining.firstIndex(where: { $0 == "-i" || $0.hasPrefix("-i") }) {
+        let option = remaining.remove(at: index)
+        if option == "-i" {
+            guard index < remaining.count, !remaining[index].hasPrefix("-") else {
+                throw ValidationError("pass the ML-DSA-65 public key file after -i")
+            }
+            path = remaining.remove(at: index)
+        } else {
+            path = String(option.dropFirst(2))
+        }
+    }
+    if !path.hasSuffix(".pub") { path += ".pub" }
+    return ["-i", path] + remaining
 }
 
 /// `sd ssh-copy-id` — a thin wrapper over the system `ssh-copy-id(1)` that defaults the
@@ -23,11 +31,11 @@ public struct CopyId: ParsableCommand {
         abstract: "Authorize your sod key on a server (wraps ssh-copy-id).",
         discussion: """
             A thin wrapper over the system ssh-copy-id(1): it defaults the identity to your
-            sod public key (~/.ssh/id_sod.pub) and forwards every other argument untouched. So
+            sod public key (~/.ssh/id_sod_mldsa65.pub) and forwards every other argument untouched. So
 
               sd ssh-copy-id user@host
 
-            is shorthand for `ssh-copy-id -i ~/.ssh/id_sod.pub user@host` — it appends the
+            is shorthand for `ssh-copy-id -i ~/.ssh/id_sod_mldsa65.pub user@host` — it appends the
             Secure-Enclave public key to the server's authorized_keys. Pass any ssh-copy-id
             option (-f, -p port, -o ssh_option, …), or your own -i to override the default.
             """
@@ -49,16 +57,13 @@ public struct CopyId: ParsableCommand {
             throw ExitCode.failure
         }
 
-        // Default -i to the sod public key unless the caller named their own identity.
-        var args = passthrough
-        if !sshCopyIdHasIdentity(args) {
-            let pub = expandTilde("~/.ssh/id_sod.pub")
-            guard FileManager.default.fileExists(atPath: pub) else {
-                FileHandle.standardError.write(
-                    Data("sd ssh-copy-id: \(pub) not found — create your key first:  sd ssh-keygen\n".utf8))
-                throw ExitCode.failure
-            }
-            args = sshCopyIdArgs(passthrough, defaultPub: pub)
+        let args = try sshCopyIdArgs(passthrough, defaultPub: expandTilde("~/.ssh/id_sod_mldsa65.pub"))
+        let pub = args[1]
+        guard let contents = try? String(contentsOfFile: pub, encoding: .utf8),
+            contents.split(whereSeparator: \.isNewline).count == 1,
+            parsePubKeyTypeBlob(contents) != nil
+        else {
+            throw ValidationError("expected one ssh-mldsa-65 public key in \(pub)")
         }
 
         let p = Process()

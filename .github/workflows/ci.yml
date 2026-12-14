@@ -15,16 +15,11 @@ permissions:
 jobs:
   build-test:
     name: build · test · lint · coverage
-    runs-on: macos-15            # Sequoia: default Xcode 16 = Swift 6 (swift format, llvm-cov)
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0          # tags, so gen-version.sh can `git describe`
-
-      - name: Select Xcode 16 (Swift 6 — needed for swift-tools 6 and `swift format`)
-        run: |
-          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
-          if [ -n "$XC" ]; then sudo xcode-select -s "$XC/Contents/Developer"; fi
 
       - name: Toolchain versions
         run: |
@@ -55,7 +50,7 @@ jobs:
 
       # selftest.sh under SE_SSH_MOCK needs no Secure Enclave / Touch ID.
       - name: Mock end-to-end (generate → agent → ssh-add → ssh)
-        run: SE_SSH_MOCK=1 bash scripts/selftest.sh /tmp/sod-ci-key
+        run: bash scripts/selftest.sh --mock
 
       - name: Coverage (llvm-cov)
         continue-on-error: true   # informational; tests already gate above
@@ -72,4 +67,4 @@ jobs:
       # NOTE: real Secure-Enclave end-to-end (real Touch ID, real `sod ssh-keygen`
       # → `sod ssh-agent` → `ssh`) CANNOT run on hosted runners — there is no
       # Secure Enclave and no Touch ID. Run it on a developer Mac before tagging:
-      #   swift build -c release && bash scripts/selftest.sh ~/keys/se/id
+      #   make test-hardware

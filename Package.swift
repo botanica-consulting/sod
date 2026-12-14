@@ -8,7 +8,7 @@ let mockSettings: [SwiftSetting] = mock ? [.define("SE_SSH_MOCK")] : []
 
 let package = Package(
     name: "sod",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("26.0")],
     products: [
         // The single shipped binary: `sd <subcommand>`. The product/target are named
         // `sd` (that's what names the built executable file); the source directory,
@@ -23,7 +23,7 @@ let package = Package(
         .target(name: "SSHWire"),
 
         // Secure Enclave key backend + handle-file format, behind the KeyBackend seam.
-        .target(name: "SEKeyStore", swiftSettings: mockSettings),
+        .target(name: "SEKeyStore", dependencies: ["SSHWire"], swiftSettings: mockSettings),
 
         // Fat library: keygen/agent/add command implementations as testable code.
         .target(

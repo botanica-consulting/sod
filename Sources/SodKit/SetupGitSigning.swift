@@ -1,19 +1,13 @@
 import ArgumentParser
 import Foundation
 import SEKeyStore
+import SSHWire
 
 #if canImport(Darwin)
 import Darwin
 #endif
 
 // MARK: - pure helpers (unit-tested in Tests/SodTests)
-
-/// SSH public-key types we accept in a `.pub` line. (The sod key is always
-/// ecdsa-sha2-nistp256; the wider set keeps the parser honest for any key a user points at.)
-private let knownSshKeyTypes: Set<String> = [
-    "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
-    "ssh-rsa", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
-]
 
 /// Parse an OpenSSH `.pub` line into `(keyType, base64 blob)`, dropping any comment. Returns
 /// nil if the first line isn't `<known-keytype> <base64-blob> [comment]`.
@@ -22,7 +16,9 @@ public func parsePubKeyTypeBlob(_ line: String) -> (keyType: String, blob: Strin
     let fields = firstLine.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
     guard fields.count >= 2 else { return nil }
     let keyType = fields[0], blob = fields[1]
-    guard knownSshKeyTypes.contains(keyType), Data(base64Encoded: blob) != nil else { return nil }
+    guard keyType == SSHWire.keyType, let data = Data(base64Encoded: blob), SSHWire.isPublicKeyBlob(data) else {
+        return nil
+    }
     return (keyType, blob)
 }
 
@@ -240,6 +236,27 @@ public func computeGitSigningPlan(
     return GitSigningPlan(items)
 }
 
+/// Check the same public key and allowed_signers syntax that Git's SSH signer will use.
+private func supportsGitSigning(signer: String, pubPath: String, pubLine: String) -> Bool {
+    func accepts(_ args: [String], input: FileHandle = .nullDevice) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: signer)
+        process.arguments = args
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+    guard accepts(["-l", "-f", pubPath]), let line = allowedSignersLine(email: "sod-test", pubLine: pubLine)
+    else { return false }
+    let pipe = Pipe()
+    pipe.fileHandleForWriting.write(Data((line + "\n").utf8))
+    pipe.fileHandleForWriting.closeFile()
+    return accepts(["-Y", "match-principals", "-I", "sod-test", "-f", "/dev/stdin"], input: pipe.fileHandleForReading)
+}
+
 // MARK: - command
 
 public struct SetupGitSigning: ParsableCommand {
@@ -247,7 +264,7 @@ public struct SetupGitSigning: ParsableCommand {
         commandName: "setup-git-signing",
         abstract: "Configure this repo to sign git commits and tags with your Secure-Enclave key.",
         discussion: """
-            Points git's SSH signing at your sod public key (~/.ssh/id_sod.pub), served by the
+            Points git's SSH signing at your sod public key (~/.ssh/id_sod_mldsa65.pub), served by the
             agent so Touch ID gates each signature. It configures the CURRENT repository only
             (.git/config) — no global config. It detects the current state, prints an explicit
             plan, and asks before changing anything; it is idempotent and refuses to overwrite
@@ -255,7 +272,7 @@ public struct SetupGitSigning: ParsableCommand {
             user.signingkey, gpg.ssh.allowedSignersFile, and appends your key to the
             allowed_signers file.
 
-            For GitHub's green "Verified" badge the tag's email must be a verified GitHub email.
+            Requires a Git SSHSIG signer with ssh-mldsa-65 support.
             If you already have a user.email configured (locally or globally) it is left
             untouched. If you have none, it asks for your GitHub username and sets a repo-local
             user.email of <user>@users.noreply.github.com — so --github-user alice maps to
@@ -294,7 +311,8 @@ public struct SetupGitSigning: ParsableCommand {
             valueName: "user"))
     var githubUser: String?
 
-    @Option(name: .long, help: ArgumentHelp("Public key file (default ~/.ssh/id_sod.pub).", valueName: "keyfile"))
+    @Option(
+        name: .long, help: ArgumentHelp("Public key file (default ~/.ssh/id_sod_mldsa65.pub).", valueName: "keyfile"))
     var key: String?
 
     @Option(
@@ -331,7 +349,7 @@ public struct SetupGitSigning: ParsableCommand {
         }
 
         // 3. Resolve + validate the public key.
-        let pubPath = absolutePath(expandTilde(key ?? "~/.ssh/id_sod.pub"))
+        let pubPath = absolutePath(expandTilde(key ?? "~/.ssh/id_sod_mldsa65.pub"))
         guard !pubPath.hasPrefix("-") else { throw fail("refusing key path that starts with '-': \(pubPath)") }
         guard FileManager.default.fileExists(atPath: pubPath) else {
             throw fail("\(pubPath) not found — create your key first:  sd ssh-keygen")
@@ -340,6 +358,18 @@ public struct SetupGitSigning: ParsableCommand {
             parsePubKeyTypeBlob(pubContents) != nil
         else {
             throw fail("\(pubPath) is not a valid SSH public-key line (point --key at the .pub, not the opaque handle)")
+        }
+
+        // Only run the ssh-keygen selected on PATH. A repository can set gpg.ssh.program
+        // to arbitrary code, so a configuration check must not launch that override.
+        let signer = firstOnPath("ssh-keygen")
+        let configured = GitRunner.configGetMerged("gpg.ssh.program") ?? "ssh-keygen"
+        guard let signer, configured == "ssh-keygen" || configured == signer,
+            supportsGitSigning(signer: signer, pubPath: pubPath, pubLine: pubContents)
+        else {
+            throw fail(
+                "requires ssh-keygen on PATH with both ssh-mldsa-65 and SSHSIG (-Y) support. "
+                    + "PKIX-SSH 20.1 supports SSH authentication only. Git configuration was not changed.")
         }
 
         // 4. Resolve the signer identity. `effectiveEmail` is the allowed_signers principal, so
@@ -526,6 +556,5 @@ private func printFooter(desired: GitSigningDesired) {
     case (false, false):
         print("Done — signing configured; sign on demand with  git commit -S  /  git tag -s  (Touch ID each).")
     }
-    print("Signing as \(desired.email). For GitHub's \"Verified\" badge, register the key once:")
-    print("    gh ssh-key add ~/.ssh/id_sod.pub --type signing")
+    print("Signing as \(desired.email).")
 }

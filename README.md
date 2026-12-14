@@ -10,31 +10,21 @@
 
 [![CI](https://github.com/botanica-consulting/sod/actions/workflows/ci.yml/badge.svg)](https://github.com/botanica-consulting/sod/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)](#requirements)
+[![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)](#requirements)
 [![Swift 6](https://img.shields.io/badge/Swift-6-orange?logo=swift)](Package.swift) <img src="docs/assets/touchid-fp.png" height="20" alt="Touch ID">
 
 </div>
 
-**sod** keeps an SSH authentication key **inside the Secure Enclave** — the private key
-is generated there and never leaves it — and serves it to stock OpenSSH over the
-ssh-agent protocol. **Touch ID gates every signature.** The key is a plain
-`ecdsa-sha2-nistp256`, accepted by any SSH server; no FIDO/`sk-`
-support required on the other end.
-
-<div align="center">
-
-<img src="docs/assets/sod-demo.svg" width="700" alt="sod in action: sd install, wire up the socket, then ssh into GitHub — authenticated with Touch ID"/>
-
-</div>
-
-**sod** has the same usage as the bog-standard OpenSSH tooling - just prefix with `sd` and the rest takes care of itself.
+**sod 0.3** serves one SSH identity type, `ssh-mldsa-65`. Apple's Secure Enclave
+generates the private key and signs behind a fresh user-presence check. The SSH
+client and server must both understand this algorithm. PKIX-SSH 20.1 is the tested peer.
 
 | Command | Like | Does |
 |---|---|---|
-| `sd ssh-keygen` | `ssh-keygen` | create a Secure-Enclave P-256 key (an opaque handle + a standard `.pub`) |
+| `sd ssh-keygen` | `ssh-keygen` | create a Secure-Enclave ML-DSA-65 key (an opaque handle + a standard `.pub`) |
 | `sd ssh-agent` | `ssh-agent` | run the agent on a unix socket; print `SSH_AUTH_SOCK` to use it |
 | `sd ssh-add` | `ssh-add` | load / unload / list keys in the agent — no PIN prompt |
-| `sd ssh-copy-id` | `ssh-copy-id` | authorize your key on a server — defaults `-i ~/.ssh/id_sod.pub` |
+| `sd ssh-copy-id` | `ssh-copy-id` | authorize your key on a server — defaults `-i ~/.ssh/id_sod_mldsa65.pub` |
 
 Plus **`sd install`** — the one-step login setup: it runs the agent at every login and
 prints the single line to add to your shell startup file (`sd uninstall` reverses it).
@@ -44,7 +34,7 @@ default key, the login agent, the live socket, and your shell wiring) that tells
 exactly what to fix.
 
 And **`sd setup-git-signing`** — configures the current repo to sign git commits and tags with
-your sod key over SSH (Touch ID per signature). By default it auto-signs both (opt out with
+your sod key when Git has a compatible SSHSIG signer (Touch ID per signature). By default it auto-signs both (opt out with
 `--no-auto-sign-commits` / `--no-auto-sign-tags`). It prints a plan and asks before changing
 anything, and won't overwrite an existing GPG setup without `--force`.
 
@@ -55,16 +45,27 @@ anything, and won't overwrite an existing GPG setup without `--force`.
   passcode fallback, durable across fingerprint re-enrollment.
 - **Non-exportable.** The handle file is an opaque, device-bound blob with no usable
   secret. Only this Mac's Secure Enclave can use the key, and only through the agent.
-- **Stock OpenSSH.** Speaks the ssh-agent protocol; no patched `ssh`, no kernel
-  extensions, no daemons running as root.
+- **SSH agent protocol.** Compatible clients request signatures over a local Unix socket.
 - **Zero conf.** Runs as an independent ssh agent, does not meddle with your other SSH key flows.
 - **Lean.** A single notarized or self-built binary, dependant **purely** on Apple code - _zero third-party dependencies_.
 
 ## Requirements
 
-- A Mac with a Secure Enclave (Apple Silicon, or Intel with a T2 chip) and Touch ID, macOS 13+.
-- OpenSSH (`ssh`, `ssh-add`) — macOS ships it.
-- To build from source: a Swift 6 toolchain (Command Line Tools is enough — no Xcode app required).
+- macOS 26 or later on a Mac with an ML-DSA-capable Secure Enclave.
+- A client and server supporting the exact `ssh-mldsa-65` algorithm. With
+  [PKIX-SSH 20.1](https://roumenpetrov.info/secsh/), check `ssh -Q key | grep -Fx ssh-mldsa-65`.
+  Install the compatible client first on PATH for the examples below. Stock OpenSSH's
+  ML-DSA-44/Ed25519 hybrid uses a different key format.
+- To build, use the macOS 26 SDK or later and Swift 6. The Command Line Tools suffice.
+
+### Upgrading from 0.2
+
+0.3 uses a new default handle (`~/.ssh/id_sod_mldsa65`) and agent socket
+(`~/.ssh/sod-mldsa65-agent.sock`). Run `sd install`, update your shell or per-host
+`IdentityAgent` setting, and authorize the new `.pub` on each compatible server.
+Keep access through your existing key until you have tested a fresh login. Then remove the
+old P-256 public key from each server's authorized keys to retire that credential.
+Legacy handles stay on disk and 0.3 rejects them.
 
 ## Install
 
@@ -113,13 +114,13 @@ These steps are the same no matter how you installed `sd` — Homebrew and the `
 land you here, and **`sd install` is the shared setup step.**
 
 ```sh
-sd install             # offers to create ~/.ssh/id_sod, runs the login agent, prints your shell line
+sd install             # offers to create ~/.ssh/id_sod_mldsa65, runs the login agent, prints your shell line
 sd doctor              # verify it's all wired up (key, agent, login item, shell)
 ```
 
-`sd install` does the whole setup: it offers to create `~/.ssh/id_sod` if you don't have one,
+`sd install` does the whole setup: it offers to create `~/.ssh/id_sod_mldsa65` if you don't have one,
 then installs a per-user LaunchAgent that runs at every login on the fixed socket
-`~/.ssh/sod-agent.sock`. The agent **serves `~/.ssh/id_sod` automatically** — no `sd ssh-add`
+`~/.ssh/sod-mldsa65-agent.sock`. The agent **serves `~/.ssh/id_sod_mldsa65` automatically** — no `sd ssh-add`
 needed; it shows up in `sd ssh-add -L` and you can drop it with `sd ssh-add -d`/`-D`. Finally,
 `sd install` **prints** an `echo … >> <rcfile>` command plus `exec $SHELL` to point your shell
 at the agent — it never edits your startup file for you; you run the printed `echo`. After that,
@@ -128,24 +129,24 @@ at the agent — it never edits your startup file for you; you run the printed `
 Authorize the key on your server first:
 
 ```sh
-sd ssh-copy-id user@host       # appends ~/.ssh/id_sod.pub to the server
+sd ssh-copy-id user@host       # appends ~/.ssh/id_sod_mldsa65.pub to the server
 ssh user@host          # Touch ID on connect
 ```
 
 ## Advanced usage
 
-**Generate a key.** The default `~/.ssh/id_sod` never collides with your normal
+**Generate a key.** The default `~/.ssh/id_sod_mldsa65` never collides with your normal
 `id_ecdsa`/`id_ed25519`. Or put it anywhere:
 
 ```sh
-sd ssh-keygen                              # -> ~/.ssh/id_sod (+ id_sod.pub)
+sd ssh-keygen                              # -> ~/.ssh/id_sod_mldsa65 (+ id_sod_mldsa65.pub)
 sd ssh-keygen -f ~/keys/work -C "me@work"  # -> ~/keys/work  (+ work.pub)
 sd ssh-keygen -y -f ~/keys/work            # reprint the .pub line from a handle
 ```
 
 **Run the agent.** `sd install` is the recommended path: it installs a per-user
-LaunchAgent that keeps the agent on the fixed socket `~/.ssh/sod-agent.sock` across
-logins (serving `~/.ssh/id_sod` automatically), then prints the commands to point your
+LaunchAgent that keeps the agent on the fixed socket `~/.ssh/sod-mldsa65-agent.sock` across
+logins (serving `~/.ssh/id_sod_mldsa65` automatically), then prints the commands to point your
 shell at it. `sd uninstall` reverses it.
 
 ```sh
@@ -168,47 +169,49 @@ whether sod is your only agent or coexists with another (1Password, Secretive, �
 
 | shell | file | line |
 |---|---|---|
-| zsh | `~/.zshrc` | `export SSH_AUTH_SOCK="$HOME/.ssh/sod-agent.sock"` |
-| bash | `~/.bash_profile` | `export SSH_AUTH_SOCK="$HOME/.ssh/sod-agent.sock"` |
-| fish | `~/.config/fish/config.fish` | `set -gx SSH_AUTH_SOCK "$HOME/.ssh/sod-agent.sock"` |
+| zsh | `~/.zshrc` | `export SSH_AUTH_SOCK="$HOME/.ssh/sod-mldsa65-agent.sock"` |
+| bash | `~/.bash_profile` | `export SSH_AUTH_SOCK="$HOME/.ssh/sod-mldsa65-agent.sock"` |
+| fish | `~/.config/fish/config.fish` | `set -gx SSH_AUTH_SOCK "$HOME/.ssh/sod-mldsa65-agent.sock"` |
 
 *Use sod for some hosts only* — leave `SSH_AUTH_SOCK` alone and route per-host in
 `~/.ssh/config`, so your other agent keeps serving everything else:
 
 ```
 Host git.example.com
-    IdentityAgent ~/.ssh/sod-agent.sock
+    IdentityAgent ~/.ssh/sod-mldsa65-agent.sock
 
 Host prod
     HostName prod.example.com
-    IdentityAgent ~/.ssh/sod-agent.sock
-    IdentityFile  ~/.ssh/id_sod.pub      # pin this key…
+    IdentityAgent ~/.ssh/sod-mldsa65-agent.sock
+    IdentityFile  ~/.ssh/id_sod_mldsa65.pub      # pin this key…
+    ForwardAgent no
+    PubkeyAlgorithms ssh-mldsa-65
     IdentitiesOnly yes                   # …and offer only it
 ```
 
-**Load / list / unload keys** (the agent already serves `~/.ssh/id_sod`; these manage
+**Load / list / unload keys** (the agent already serves `~/.ssh/id_sod_mldsa65`; these manage
 *extra* keys or drop the default — no PIN prompt, unlike stock `ssh-add -s`):
 
 ```sh
 sd ssh-add ~/keys/work        # load an additional handle
 sd ssh-add -l                 # list fingerprints   (-L for full public keys)
-sd ssh-add -d ~/keys/work     # unload one          (-D to unload all, incl. id_sod)
+sd ssh-add -d ~/keys/work     # unload one          (-D to unload all, incl. id_sod_mldsa65)
 ```
 
 **Authorize and connect.** Put the `.pub` on the server, then connect:
 
 ```sh
-sd ssh-copy-id user@host       # appends ~/.ssh/id_sod.pub to the server
+sd ssh-copy-id user@host       # appends ~/.ssh/id_sod_mldsa65.pub to the server
 ssh user@host                  # Touch ID on connect
 ```
 
-**Interop with stock tooling.** `sd ssh-add` is just a convenience client;
-the agent also speaks to stock `ssh-add`, which loads Secure-Enclave handles via its
+**Interop with PKIX-SSH tooling.** `sd ssh-add` is just a convenience client;
+the agent also speaks to PKIX-SSH `ssh-add`, which loads Secure-Enclave handles via its
 smartcard messages:
 
 ```sh
-ssh-add -s ~/.ssh/id_sod       # press Enter at the PKCS#11 PIN prompt — the SE ignores it
-ssh-add -e ~/.ssh/id_sod       # unload      (ssh-add -l / -L to list)
+ssh-add -s ~/.ssh/id_sod_mldsa65       # press Enter at the PKCS#11 PIN prompt — the SE ignores it
+ssh-add -e ~/.ssh/id_sod_mldsa65       # unload      (ssh-add -l / -L to list)
 ```
 
 **Constrained adds are refused, not faked.** sod does not enforce `ssh-add` key
@@ -219,122 +222,46 @@ agent-forwarding abuse; honoring it for real isn't implemented, so we fail loudl
 of giving a false sense of it.) Touch ID still gates every signature regardless.
 
 ```sh
-ssh-add -h relay.example.com -s ~/.ssh/id_sod   # refused: "agent refused operation"
-ssh-add -s ~/.ssh/id_sod                        # add without constraints — works
+ssh-add -h relay.example.com -s ~/.ssh/id_sod_mldsa65   # refused: "agent refused operation"
+ssh-add -s ~/.ssh/id_sod_mldsa65                        # add without constraints — works
 ```
 
-### Agent forwarding (`ssh -A`)
+### Agent forwarding
 
-**sod refuses to be a forwarded agent by default, and that's deliberate.** Agent forwarding
-exports your agent to a remote host: anything on that host (or anyone who has compromised it)
-can quietly ask *your* agent to sign — including your presence-gated Secure-Enclave key. The
-Touch ID prompt is some protection, but a mistimed tap on a request you didn't initiate still
-hands a remote a signature. It's the classic ssh-agent footgun, and a hardware-backed key is
-exactly the key you least want reachable from a box you don't control.
+Set `ForwardAgent no` with PKIX-SSH 20.1. It does not send the
+`session-bind@openssh.com` extension, so the agent cannot distinguish a forwarded
+request from a local request. For clients that send the extension, sod refuses forwarded
+requests by default. ProxyJump allows a connection through a bastion with forwarding disabled.
 
-So when a connection is **forwarded** (`ssh -A` / `ForwardAgent yes`), sod presents an *empty*
-agent and refuses to sign — a remote can neither use nor even enumerate your key. It tells
-forwarding apart precisely, using the standard `session-bind@openssh.com` flag (OpenSSH ≥ 8.9):
+### Git signing
 
-- **`ssh -A host`** — the forwarded agent is inert (logging in to `host` itself still works).
-- **`ssh -J jump host`** (`ProxyJump`) and direct connections — **unaffected**; they
-  authenticate from your machine, not over a forwarded agent.
-
-**Prefer `-J` (ProxyJump) over `-A`.** For "reach host B through bastion A", `-J` keeps signing
-on your laptop and never exposes the agent to the bastion — it's both safer and works with sod
-out of the box. Reach for forwarding only when you genuinely need the agent itself present on
-the remote (e.g. `git push` from a remote shell).
-
-If you do need it, there are two ways to allow it — neither is a one-flag `sd` command, on
-purpose: a *persistent* allow silently re-opens this hole for every future `ssh -A`, so we keep
-it a deliberate act.
-
-**1. Temporarily, for one session.** The login agent has `KeepAlive` — a plain `sd ssh-agent -k`
-just gets relaunched by `launchd` — so stop it with `bootout`, run an allowing agent on the same
-socket, then restore it (or just open a new login session):
-
-```sh
-launchctl bootout gui/$(id -u)/consulting.botanica.sod.agent   # stop the refusing login agent
-eval "$(sd ssh-agent --allow-agent-forwarding)"                # allowing agent on the same socket
-ssh -A host                                                    # forwarding works for this shell
-sd ssh-agent -k                                                # stop the allowing agent (frees the socket)
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/consulting.botanica.sod.agent.plist  # restore
-```
-
-Or, without touching the login agent at all, run a throwaway allowing agent on its own socket
-and point just this shell at it:
-
-```sh
-eval "$(sd ssh-agent --allow-agent-forwarding -a /tmp/sod-fwd.sock)"   # this shell only
-ssh -A host
-sd ssh-agent -k -a /tmp/sod-fwd.sock                                   # stop it when done
-```
-
-**2. Persistently, by editing the LaunchAgent.** Add `--allow-agent-forwarding` to the
-`ProgramArguments` in `~/Library/LaunchAgents/consulting.botanica.sod.agent.plist`:
-
-```xml
-<key>ProgramArguments</key>
-<array>
-    <string>/usr/local/bin/sd</string>
-    <string>ssh-agent</string>
-    <string>-d</string>
-    <string>--allow-agent-forwarding</string>   <!-- add this line -->
-    <string>-a</string>
-    <string>/Users/you/.ssh/sod-agent.sock</string>
-</array>
-```
-
-then reload it:
-
-```sh
-launchctl bootout    gui/$(id -u)/consulting.botanica.sod.agent
-launchctl bootstrap  gui/$(id -u) ~/Library/LaunchAgents/consulting.botanica.sod.agent.plist
-```
-
-Note: `sd install` and `sd uninstall` **regenerate** this plist, so running either resets the
-agent to the refusing default (fail-closed) — re-apply the edit afterward if you still want it.
-
-**Git commit/tag signing.** `sd setup-git-signing` (run inside a repo) points git at your sod
-key for SSH signing — it sets `gpg.format=ssh`, `user.signingkey=~/.ssh/id_sod.pub`, and
-`gpg.ssh.allowedSignersFile`, and appends your key to `allowed_signers`. By default it sets
-`commit.gpgsign` **and** `tag.gpgsign`, so every commit and annotated tag is signed automatically
-(each one a Touch ID) — opt out with `--no-auto-sign-commits` / `--no-auto-sign-tags` and sign
-deliberately with `git commit -S` / `git tag -s` instead. Local verification (`git tag -v`,
-`git log --show-signature`) reads `allowed_signers`. For GitHub's
-green **Verified** badge the tag's `user.email` must be a *verified GitHub email* (that's the
-tagger line GitHub checks) — so if you have none configured, `setup-git-signing` asks for your
-GitHub username and sets a repo-local `user.email` of `<user>@users.noreply.github.com`, i.e.
-`--github-user alice` → `user.email=alice@users.noreply.github.com` (a verified no-reply address;
-an existing `user.email` is left untouched). Under `-y` it can't prompt, so pass `--github-user`
-or `--email` (don't know your username? `gh api user --jq .login`). You also need the *same* key
-registered as a **Signing key** on GitHub (`gh ssh-key add ~/.ssh/id_sod.pub --type signing`).
-To confirm it's registered: `gh ssh-key list`, your [SSH keys settings](https://github.com/settings/keys),
-or the public API — `curl -s https://api.github.com/users/<you>/ssh_signing_keys`. The definitive
-check is the **Verified** badge on your first signed tag.
+`sd setup-git-signing` requires a Git SSHSIG helper that understands both
+`ssh-mldsa-65` and `ssh-keygen -Y`. PKIX-SSH 20.1 supports SSH login but lacks
+`-Y`. The setup command checks the helper before writing Git configuration.
+GitHub authentication and its Verified badge are outside the tested 0.3 workflow.
 
 ## How it works
 
 ```
-sd ssh-keygen ──► Secure Enclave generates a P-256 key
-                   └─► ~/.ssh/id_sod      (opaque handle, no usable secret)
-                       ~/.ssh/id_sod.pub  (ecdsa-sha2-nistp256 ...)
+sd ssh-keygen ──► Secure Enclave generates an ML-DSA-65 key
+                   └─► ~/.ssh/id_sod_mldsa65      (opaque handle, no usable secret)
+                       ~/.ssh/id_sod_mldsa65.pub  (ssh-mldsa-65 ...)
 
 ssh ──unix socket──► sd ssh-agent ──► Secure Enclave signs  ──► Touch ID
    (ssh-agent proto)  (holds handles)    (private key never leaves the SE)
 ```
 
-The agent reconstructs the public key and lists identities without prompting; only a
-**signature** triggers Touch ID. Deleting the handle file orphans the key — there is
+The handle stores the public key alongside the wrapped private key so listing never prompts.
+At sign time, the agent checks that the wrapped key matches the advertised public key. Deleting the handle file orphans the key — there is
 no keychain item to clean up, because the blob is the only reference to it.
 
 ## Security model
 
 - The private key is generated in and never leaves the Secure Enclave. The handle is
-  the CryptoKit `dataRepresentation` — a device-bound, SEP-wrapped blob with no usable
+  the public key and CryptoKit `dataRepresentation` — a device-bound, SEP-wrapped blob with no usable
   secret; only this Mac's SE can use it.
 - `.userPresence` = Touch ID with passcode fallback, durable across re-enrollment.
-- Listing identities / reading the public key never prompts; only signing does.
+- Reading the public key is prompt-free. Creating or using the protected private key may require user interaction.
 - **The Touch ID sheet names the request.** The reason line is derived from what is being
   signed and who asked: `sign a git commit or tag in <repo>` (the repo found from the requesting
   process's working directory) or `log in to <host> (<address>) over SSH` (the host from the
@@ -344,9 +271,7 @@ no keychain item to clean up, because the blob is the only reference to it.
   informational — it comes from the requesting process, which anything
   running as you could fake — so treat it as a guard against a mistimed tap, not as a security
   control. Forwarded connections get the generic wording.
-- **Agent forwarding (`ssh -A`) is refused by default** — a forwarded connection sees an empty
-  agent and gets no signatures, so a remote host can't use the key. `ProxyJump` (`-J`) and
-  direct connections are unaffected. Opt in with `sd ssh-agent --allow-agent-forwarding`.
+- Use `ForwardAgent no` with PKIX-SSH 20.1. See [Agent forwarding](#agent-forwarding).
 - No keychain item, no keychain access group, no entitlements — which is also why a
   plain Developer-ID signature notarizes cleanly. See [`SECURITY.md`](SECURITY.md) to
   report a vulnerability.
@@ -354,22 +279,36 @@ no keychain item to clean up, because the blob is the only reference to it.
 ## Development & testing (no Touch ID)
 
 All SE operations sit behind a `KeyBackend` seam. A build-time mock (a plain in-process
-P-256 key — real signatures, no SE, no Touch ID) runs the whole flow without a finger:
+ML-DSA-65 key — real signatures, no SE, no Touch ID) runs the whole flow without a finger:
 
 ```sh
 SE_SSH_MOCK=1 swift run sod-tests              # wire + keystore + agent unit suites
-SE_SSH_MOCK=1 bash scripts/selftest.sh /tmp/k  # full generate → agent → ssh-add → ssh, no taps
+bash scripts/selftest.sh --mock                # PKIX-SSH challenge and authenticated login
 ```
 
 The mock is compiled **only** when `SE_SSH_MOCK` is set, so it is physically absent
 from any release build (which prints a loud warning if you somehow build one). See
 [`CONTRIBUTING.md`](CONTRIBUTING.md) for the build, test, and lint commands.
 
+### Hands-on Secure Enclave test
+
+Run `make test-hardware` from a local terminal on your Mac. The suite builds a
+production binary and uses disposable keys, an isolated agent and a pinned PKIX-SSH
+server over pipes. The first run builds PKIX-SSH 20.1 in `.build/interop` using
+Homebrew's `openssl@3` (3.5+). To reuse an existing build directory containing
+`ssh`, `sshd`, `ssh-add` and `ssh-keygen`, set `PKIXSSH_BIN` to its absolute path.
+
+1. Approve key enrollment if macOS requests it. Public extraction and listing must show no prompt.
+2. Approve the first challenge. Cancel the second. The verifier must report failure for the canceled request.
+3. Approve the fresh login prompt. The test pins `ssh-mldsa-65` for both user and host
+   keys and `mlkem768x25519-sha256` for key exchange. After unloading, another signing
+   request must fail without a prompt. Confirm the observed prompts when the suite asks.
+
 ## Project layout
 
-- `Sources/SSHWire/` — pure SSH wire format (uint32/string/mpint, ecdsa blobs,
+- `Sources/SSHWire/` — pure SSH wire format (uint32/string, ML-DSA-65 blobs,
   ssh-agent framing). No SE imports; fully unit-tested.
-- `Sources/SEKeyStore/` — `KeyBackend`, `SecureEnclaveBackend`, gated `MockP256Backend`,
+- `Sources/SEKeyStore/` — `KeyBackend`, `SecureEnclaveBackend`, gated `MockMLDSA65Backend`,
   the handle-file format, and provider resolution.
 - `Sources/SodKit/` — the keygen/agent/add command logic + argument parsing.
 - `Sources/sod/` — the thin `@main` entry point.

@@ -20,17 +20,17 @@ private func askYesDefault(_ question: String) -> Bool {
     return a.isEmpty || a.hasPrefix("y")
 }
 
-/// `sd install` — one-step setup: make sure ~/.ssh/id_sod exists, run the agent at
+/// `sd install` — one-step setup: make sure ~/.ssh/id_sod_mldsa65 exists, run the agent at
 /// login with that key preloaded, and print the single command to point this shell at
 /// it. Deliberately a plain top-level command (not a flag on `ssh-agent`, which mirrors
 /// OpenSSH's flagless tool).
 public struct Install: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "install",
-        abstract: "Run the agent at login with id_sod loaded, and print the shell line to use it.",
+        abstract: "Run the agent at login with id_sod_mldsa65 loaded, and print the shell line to use it.",
         discussion: """
             Installs a per-user LaunchAgent so `sd ssh-agent` runs on a fixed socket at
-            login (restarting if it exits). The agent serves your default key ~/.ssh/id_sod
+            login (restarting if it exits). The agent serves your default key ~/.ssh/id_sod_mldsa65
             automatically — no separate `sd ssh-add` — so if you have no key yet, it offers
             to create one. It edits no shell files: it prints an `echo … >> <rc>` command
             for you to run. Reverse it with `sd uninstall`.
@@ -39,23 +39,29 @@ public struct Install: ParsableCommand {
 
     @Option(
         name: .customShort("a"),
-        help: ArgumentHelp("Agent socket path (default ~/.ssh/sod-agent.sock).", valueName: "socket"))
+        help: ArgumentHelp("Agent socket path (default ~/.ssh/sod-mldsa65-agent.sock).", valueName: "socket"))
     var socket: String?
 
     public init() {}
 
     public func run() throws {
-        let sock = expandTilde(socket ?? "~/.ssh/sod-agent.sock")
-        let keyPath = expandTilde("~/.ssh/id_sod")
+        let sock = expandTilde(socket ?? "~/.ssh/sod-mldsa65-agent.sock")
+        let keyPath = expandTilde("~/.ssh/id_sod_mldsa65")
 
-        // The agent serves ~/.ssh/id_sod on its own, so just make sure the key exists:
+        // The agent serves ~/.ssh/id_sod_mldsa65 on its own, so just make sure the key exists:
         // offer to create it if missing (declining is fine — the agent picks it up as soon
         // as the file appears).
         if !FileManager.default.fileExists(atPath: keyPath) {
-            if askYesDefault("No key at ~/.ssh/id_sod yet. Create one now?") {
-                try Keygen.parse([]).run()  // writes ~/.ssh/id_sod (+ .pub) with the defaults
+            if askYesDefault("No key at ~/.ssh/id_sod_mldsa65 yet. Create one now?") {
+                try Keygen.parse([]).run()  // writes ~/.ssh/id_sod_mldsa65 (+ .pub) with the defaults
                 print("")
             }
+        }
+
+        if FileManager.default.fileExists(atPath: keyPath) {
+            guard let data = FileManager.default.contents(atPath: keyPath),
+                HandleFile.decode(data)?.kind == Backends.active().kind
+            else { errExit("expected a sod 0.3 ML-DSA-65 handle at \(keyPath)") }
         }
 
         let r = LaunchAgentManager.install(sodPath: executablePath(), socketPath: sock)
@@ -63,7 +69,7 @@ public struct Install: ParsableCommand {
 
         let snip = shellSnippet(
             shellPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh", socketPath: sock)
-        let served = FileManager.default.fileExists(atPath: keyPath) ? " (serving id_sod)" : ""
+        let served = FileManager.default.fileExists(atPath: keyPath) ? " (serving id_sod_mldsa65)" : ""
 
         print("The sod agent is running and will start at every login\(served).")
         print("")
