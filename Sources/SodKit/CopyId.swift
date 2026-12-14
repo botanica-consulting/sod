@@ -4,10 +4,12 @@ import SEKeyStore
 
 /// Normalize the identity to one explicit .pub path. ssh-copy-id's optional -i
 /// argument otherwise permits it to select an unrelated key from the agent.
-public func sshCopyIdArgs(_ args: [String], defaultPub: String) throws -> [String] {
+public func sshCopyIdArgs(_ args: [String], defaultPub: String) throws -> (publicKeyPath: String, arguments: [String]) {
     var remaining = args
     var path = defaultPub
+    var insertion = 0
     if let index = remaining.firstIndex(where: { $0 == "-i" || $0.hasPrefix("-i") }) {
+        insertion = index
         let option = remaining.remove(at: index)
         if option == "-i" {
             guard index < remaining.count, !remaining[index].hasPrefix("-") else {
@@ -19,7 +21,8 @@ public func sshCopyIdArgs(_ args: [String], defaultPub: String) throws -> [Strin
         }
     }
     if !path.hasSuffix(".pub") { path += ".pub" }
-    return ["-i", path] + remaining
+    remaining.insert(contentsOf: ["-i", path], at: insertion)
+    return (path, remaining)
 }
 
 /// `sd ssh-copy-id` — a thin wrapper over the system `ssh-copy-id(1)` that defaults the
@@ -57,8 +60,8 @@ public struct CopyId: ParsableCommand {
             throw ExitCode.failure
         }
 
-        let args = try sshCopyIdArgs(passthrough, defaultPub: expandTilde("~/.ssh/id_sod_mldsa65.pub"))
-        let pub = args[1]
+        let invocation = try sshCopyIdArgs(passthrough, defaultPub: expandTilde("~/.ssh/id_sod_mldsa65.pub"))
+        let pub = invocation.publicKeyPath
         guard let contents = try? String(contentsOfFile: pub, encoding: .utf8),
             contents.split(whereSeparator: \.isNewline).count == 1,
             parsePubKeyTypeBlob(contents) != nil
@@ -68,7 +71,7 @@ public struct CopyId: ParsableCommand {
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
-        p.arguments = args
+        p.arguments = invocation.arguments
         // Inherit this terminal (stdin/out/err) so ssh-copy-id can prompt for the password.
         do {
             try p.run()
