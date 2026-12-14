@@ -83,7 +83,7 @@ CONFIG
 # ProxyCommand is interpreted by the user's shell. Keep paths out of shell syntax.
 export SOD_TEST_SSHD="$peer/sshd" SOD_TEST_CONFIG="$tmp/sshd_config"
 result="$("$peer/ssh" -F /dev/null -a -T -i "$key.pub" \
-    -o 'ProxyCommand=exec "$SOD_TEST_SSHD" -i -e -f "$SOD_TEST_CONFIG"' \
+    -o 'ProxyCommand="$SOD_TEST_SSHD" -i -e -f "$SOD_TEST_CONFIG"' \
     -o IdentitiesOnly=yes -o BatchMode=yes -o PreferredAuthentications=publickey \
     -o HostKeyAlgorithms=ssh-mldsa-65 -o PubkeyAlgorithms=ssh-mldsa-65 \
     -o KexAlgorithms=mlkem768x25519-sha256 -o StrictHostKeyChecking=yes \
