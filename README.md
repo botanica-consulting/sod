@@ -29,7 +29,7 @@ client and server must both understand this algorithm. PKIX-SSH 20.1 is the test
 Plus **`sd install`** — the one-step login setup: it runs the agent at every login and
 prints the single line to add to your shell startup file (`sd uninstall` reverses it).
 
-And **`sd doctor`** — a read-only health check of your whole setup (Secure Enclave, the
+And **`sd doctor`** — a read-only health check of your whole setup (SSH client, Secure Enclave, the
 default key, the login agent, the live socket, and your shell wiring) that tells you
 exactly what to fix.
 
@@ -52,10 +52,11 @@ anything, and won't overwrite an existing GPG setup without `--force`.
 ## Requirements
 
 - macOS 26 or later on a Mac with an ML-DSA-capable Secure Enclave.
-- A client and server supporting the exact `ssh-mldsa-65` algorithm. With
-  [PKIX-SSH 20.1](https://roumenpetrov.info/secsh/), check `ssh -Q key | grep -Fx ssh-mldsa-65`.
-  Install the compatible client first on PATH for the examples below. Stock OpenSSH's
-  ML-DSA-44/Ed25519 hybrid uses a different key format.
+- A client and server supporting the exact `ssh-mldsa-65` algorithm. Before creating a key,
+  run `sd doctor --ssh`. It shows which `ssh` your PATH selects and checks its `ssh -Q key`
+  output. If the check fails, put a compatible client such as [PKIX-SSH 20.1](https://roumenpetrov.info/secsh/)
+  first on PATH. On the server, confirm that `ssh-mldsa-65` is enabled for user authentication.
+  OpenSSH's ML-DSA-44/Ed25519 hybrid uses a different key format.
 - To build, use the macOS 26 SDK or later and Swift 6. The Command Line Tools suffice.
 
 ### Upgrading from 0.2
@@ -114,6 +115,7 @@ These steps are the same no matter how you installed `sd` — Homebrew and the `
 land you here, and **`sd install` is the shared setup step.**
 
 ```sh
+sd doctor --ssh        # check the SSH client before creating a key
 sd install             # offers to create ~/.ssh/id_sod_mldsa65, runs the login agent, prints your shell line
 sd doctor              # verify it's all wired up (key, agent, login item, shell)
 ```

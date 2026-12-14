@@ -24,13 +24,16 @@ public struct Doctor: ParsableCommand {
         commandName: "doctor",
         abstract: "Check that your sod setup is healthy.",
         discussion: """
-            Read-only diagnostics: verifies the Secure Enclave, the default key
+            Checks whether the ssh client on PATH supports ssh-mldsa-65, then verifies the Secure Enclave, the default key
             ~/.ssh/id_sod_mldsa65, the login agent (installed + loaded), the live socket and the
             key loaded in it, and whether SSH_AUTH_SOCK is set in this shell and exported
             from your shell startup file. It changes nothing; it only prints what to fix.
             Exits non-zero if any check fails.
             """
     )
+
+    @Flag(name: .long, help: "Only check the local SSH client's ML-DSA-65 support. Works before setup.")
+    var ssh = false
 
     // Hidden: dev diagnostics for people running more than one sd build (e.g. a local build
     // alongside the installed one). Off for normal users so `sd doctor` output stays stable.
@@ -41,6 +44,13 @@ public struct Doctor: ParsableCommand {
 
     public func run() throws {
         var r = Report()
+        r.header("sd doctor — Secure-Enclave SSH health check")
+        print("  Both the SSH client and the server must allow \(SSHWire.keyType) for user authentication.")
+        checkSSHClient(&r)
+        if ssh {
+            if r.failCount > 0 { throw ExitCode.failure }
+            return
+        }
         let fm = FileManager.default
 
         // Shared state: resolve the key, the installed plist, and the agent socket once.
@@ -56,8 +66,6 @@ public struct Doctor: ParsableCommand {
         let sock = expandTilde(plistInfo?.socket ?? "~/.ssh/sod-mldsa65-agent.sock")
         let envSock = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"].flatMap { $0.isEmpty ? nil : $0 }
 
-        r.header("sd doctor — Secure-Enclave SSH health check")
-
         // 1. Secure Enclave / backend.
         if Backends.isMock {
             r.warn(
@@ -65,7 +73,7 @@ public struct Doctor: ParsableCommand {
                 "signs with a plain in-process ML-DSA-65 key — NOT the Secure Enclave, no Touch ID",
                 hint: "rebuild without SE_SSH_MOCK for real protection")
         } else if SecureEnclave.isAvailable {
-            r.pass("Secure Enclave available", "keys are device-bound; Touch ID gates every signature")
+            r.pass("Secure Enclave available", "creating a sod key requires ML-DSA-65 support in this Mac's enclave")
         } else {
             r.fail(
                 "Secure Enclave NOT available", "this Mac has no usable Secure Enclave",
@@ -357,13 +365,57 @@ private func fileMode(_ path: String) -> mode_t? {
     return st.st_mode & 0o777
 }
 
-func firstOnPath(_ name: String) -> String? {
+func firstOnPath(_ name: String, includeRelative: Bool = false) -> String? {
     guard let path = ProcessInfo.processInfo.environment["PATH"] else { return nil }
-    for dir in path.split(separator: ":") where dir.hasPrefix("/") {
-        let p = String(dir) + "/" + name
-        if FileManager.default.isExecutableFile(atPath: p) { return p }
+    for dir in path.components(separatedBy: ":") where includeRelative || dir.hasPrefix("/") {
+        let p = (dir.isEmpty ? "." : dir) + "/" + name
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: p, isDirectory: &isDirectory), !isDirectory.boolValue,
+            FileManager.default.isExecutableFile(atPath: p)
+        {
+            return p
+        }
     }
     return nil
+}
+
+private func checkSSHClient(_ r: inout Report) {
+    let algorithm = SSHWire.keyType
+    let label = "Local SSH client (\(algorithm))"
+    let hint = "Put a compatible client such as PKIX-SSH 20.1 first on PATH, then run sd doctor --ssh."
+    guard let client = firstOnPath("ssh", includeRelative: true) else {
+        r.fail(label, "No ssh executable found on PATH.", hint: hint)
+        return
+    }
+    // A relative entry can shadow the system client. Identify it without executing repository-local code.
+    guard client.hasPrefix("/") else {
+        r.fail(
+            label, "PATH selects the relative path \(client).",
+            hint: "Use an absolute PATH entry for your SSH client, then run sd doctor --ssh.")
+        return
+    }
+    let query = Process()
+    query.executableURL = URL(fileURLWithPath: client)
+    query.arguments = ["-Q", "key"]
+    query.standardInput = FileHandle.nullDevice
+    query.standardError = FileHandle.nullDevice
+    let output = Pipe()
+    query.standardOutput = output
+    do { try query.run() } catch {
+        r.fail(label, "Could not run \(client): \(error.localizedDescription)", hint: hint)
+        return
+    }
+    let algorithms = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    query.waitUntilExit()
+    guard query.terminationStatus == 0 else {
+        r.fail(label, "\(client) -Q key failed (status \(query.terminationStatus)).", hint: hint)
+        return
+    }
+    if algorithms.split(whereSeparator: \.isNewline).contains(Substring(algorithm)) {
+        r.pass(label, "\(client) lists \(algorithm) in ssh -Q key.")
+    } else {
+        r.fail(label, "\(client) does not list \(algorithm) in ssh -Q key.", hint: hint)
+    }
 }
 
 /// Report the coherence of this repo's git SSH-signing config (read-only, repo-local).

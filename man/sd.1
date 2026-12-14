@@ -34,6 +34,7 @@
 .Cm uninstall
 .Nm
 .Cm doctor
+.Op Fl -ssh
 .Nm
 .Cm setup-git-signing
 .Op Fl -no-auto-sign-commits
@@ -185,6 +186,18 @@ Remove the LaunchAgent installed by
 .Ss sd doctor
 Check the health of your setup and print actionable hints; read-only, it
 inspects but never changes anything.
+First, the command locates the SSH client on
+.Ev PATH
+and queries its key algorithms with
+.Ic ssh -Q key .
+The exact
+.Cm ssh-mldsa-65
+algorithm is required.
+Use
+.Fl -ssh
+to run this local check before creating a key or installing the agent.
+The server must also allow this algorithm for user authentication.
+.Pp
 It reports whether the Secure Enclave is available, the default key
 .Pa ~/.ssh/id_sod_mldsa65
 exists, the login agent is installed and loaded, the agent socket is live and
@@ -193,9 +206,7 @@ holds your key, and whether
 is set in the current shell and exported from your shell startup file.
 It also checks whether
 .Xr git 1
-and
-.Xr gh 1
-are installed and, inside a repository, whether that repo's SSH-signing
+is installed and, inside a repository, whether that repo's SSH-signing
 config is coherent.
 Exits non-zero if any check fails.
 .Ss sd setup-git-signing

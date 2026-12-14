@@ -16,7 +16,6 @@ peer="${PKIXSSH_BIN:-$PWD/.build/interop/pkixssh-20.1}"
 for tool in ssh sshd ssh-keygen ssh-add; do
     [[ -x "$peer/$tool" ]] || { echo "Missing PKIX-SSH $peer/$tool" >&2; exit 1; }
 done
-"$peer/ssh" -Q key | grep -Fx ssh-mldsa-65 >/dev/null
 bash scripts/gen-version.sh
 scratch=".build/selftest-${mode#--}"
 swift build --scratch-path "$scratch" -c release --product sd
@@ -33,6 +32,28 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+# The preflight must work before a key or agent exists.
+PATH="$peer:$PATH" "$sd" doctor --ssh
+if [[ "$mode" == --mock ]]; then
+    mkdir "$tmp/bin"
+    expect_doctor_failure() {
+        if PATH="$1" "$sd" doctor --ssh >"$tmp/doctor.log" || ! grep -Fq "$2" "$tmp/doctor.log"; then
+            cat "$tmp/doctor.log" >&2
+            echo "Expected doctor to fail and report: $2" >&2; exit 1
+        fi
+    }
+    expect_doctor_failure "$tmp/bin" "No ssh executable found on PATH"
+    cat > "$tmp/bin/ssh" <<'CLIENT'
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = -Q ] && [ "$2" = key ] || exit 2
+printf '%s\n' ssh-mldsa44-ed25519 ssh-mldsa-65-cert-v01@openssh.com x509v3-mldsa-65
+CLIENT
+    chmod 700 "$tmp/bin/ssh"
+    expect_doctor_failure "$tmp/bin:$peer" "$tmp/bin/ssh does not list ssh-mldsa-65"
+    (cd "$tmp" && expect_doctor_failure "bin:$peer" "PATH selects the relative path bin/ssh")
+    printf '%s\n' 'echo ssh-mldsa-65' 'exit 7' >> "$tmp/bin/ssh"
+    expect_doctor_failure "$tmp/bin" "$tmp/bin/ssh -Q key failed (status 7)"
+fi
 key="$tmp/identity"
 printf 'SOD-HANDLE-v1\001old-fixture' > "$tmp/legacy"
 if "$sd" ssh-keygen -y -f "$tmp/legacy"; then echo "Accepted a 0.2 handle" >&2; exit 1; fi
